@@ -4,6 +4,7 @@ mod app;
 mod editor;
 mod i18n;
 mod icons;
+mod motion;
 mod sidebar;
 mod terminal;
 mod theme;

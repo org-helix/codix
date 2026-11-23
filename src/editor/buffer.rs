@@ -9,6 +9,9 @@ use crate::icons::{self, FileIcon};
 use ropey::Rope;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static NEXT_SERIAL: AtomicU64 = AtomicU64::new(1);
 
 /// Larger files are not opened.
 pub const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
@@ -39,6 +42,10 @@ pub struct Document {
     pub longest_line: usize,
     /// Bring the cursor into view on the next frame.
     pub reveal_cursor: bool,
+    /// Changes with every edit, undo and redo (the view snaps the cursor while typing).
+    pub version: u64,
+    /// Unique per opened document (animation state of its tab).
+    pub serial: u64,
 }
 
 impl Document {
@@ -112,6 +119,8 @@ impl Document {
             hidden,
             longest_line,
             reveal_cursor: false,
+            version: 0,
+            serial: NEXT_SERIAL.fetch_add(1, Ordering::Relaxed),
         }
     }
 
@@ -200,6 +209,7 @@ impl Document {
             inserted: text.to_owned(),
         };
         self.history.record(change, kind, before, self.sel);
+        self.version += 1;
     }
 
     /// Type or paste text over the selection.
@@ -355,6 +365,7 @@ impl Document {
     }
 
     fn set_selection(&mut self, sel: Selection) {
+        self.version += 1;
         let len = self.rope.len_chars();
         self.sel = Selection {
             anchor: sel.anchor.min(len),

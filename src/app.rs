@@ -9,7 +9,7 @@ use crate::i18n::{self, Lang, tr};
 use crate::sidebar::{self, Action, Side, Sidebar};
 use crate::terminal::{self, Terminals};
 use crate::workspace::Workspace;
-use crate::{tf, theme, titlebar, welcome};
+use crate::{motion, tf, theme, titlebar, welcome};
 use eframe::egui::{
     self, Align, Align2, CentralPanel, CornerRadius, Event, Frame, Id, Key, KeyboardShortcut,
     Layout, Margin, Modifiers, Panel, Rect, RichText, Ui, UiBuilder, ViewportCommand, pos2, vec2,
@@ -44,6 +44,8 @@ pub struct App {
     pub terminals: Terminals,
     pub sidebar: Sidebar,
     pub dark: bool,
+    /// Animations chosen in View; `None` follows the system setting.
+    animations: Option<bool>,
     pub recent: Vec<PathBuf>,
     toast: Option<Toast>,
     pending: Option<Pending>,
@@ -71,6 +73,12 @@ impl App {
             prefs.lang = i18n::system_lang();
         }
         i18n::set_lang(prefs.lang);
+        motion::set_enabled(
+            &cc.egui_ctx,
+            prefs
+                .animations
+                .unwrap_or_else(motion::system_allows_motion),
+        );
         theme::install(&cc.egui_ctx, prefs.dark);
         let mut app = Self {
             workspace: None,
@@ -78,6 +86,7 @@ impl App {
             terminals: Terminals::default(),
             sidebar: Sidebar::new(prefs.side, prefs.sidebar_visible),
             dark: prefs.dark,
+            animations: prefs.animations,
             recent: prefs.recent.into_iter().filter(|p| p.is_dir()).collect(),
             toast: None,
             pending: None,
@@ -545,6 +554,18 @@ impl App {
             {
                 self.set_dark(&ctx, dark);
             }
+            let mut animations = motion::enabled();
+            if ui
+                .checkbox(&mut animations, tr("Animations", "Animations"))
+                .on_hover_text(tr(
+                    "Suit par défaut le réglage « Effets d'animation » du système.",
+                    "Follows the system's animation effects setting by default.",
+                ))
+                .changed()
+            {
+                self.animations = Some(animations);
+                motion::set_enabled(&ctx, animations);
+            }
             ui.menu_button(tr("Langue", "Language"), |ui| {
                 for lang in Lang::ALL {
                     if ui.radio(i18n::lang() == lang, lang.native_name()).clicked() {
@@ -728,10 +749,25 @@ impl App {
         } else {
             (c.inverse, c.on_inverse)
         };
+        // Rises in (Dusk tooltip: 200 ms, 4 px → 0 here 8 px), fades out at the end.
+        let enter = motion::entering(ctx, toast.at, 0.0, motion::PANEL);
+        let left = (TOAST_SECONDS - age) as f32;
+        let exit = if motion::enabled() {
+            (left / motion::PANEL).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        if exit < 1.0 {
+            ctx.request_repaint();
+        }
         egui::Area::new(Id::unique("codix-toast"))
-            .anchor(Align2::CENTER_BOTTOM, vec2(0.0, -24.0))
+            .anchor(
+                Align2::CENTER_BOTTOM,
+                vec2(0.0, -24.0 + (1.0 - enter) * 8.0),
+            )
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
+                ui.multiply_opacity(enter * motion::standard(exit));
                 Frame::new()
                     .fill(fill)
                     .corner_radius(CornerRadius::same(16))
@@ -863,6 +899,7 @@ struct Prefs {
     dark: bool,
     side: Side,
     sidebar_visible: bool,
+    animations: Option<bool>,
     recent: Vec<PathBuf>,
     last_folder: Option<PathBuf>,
 }
@@ -874,6 +911,7 @@ impl Default for Prefs {
             dark: true,
             side: Side::Left,
             sidebar_visible: true,
+            animations: None,
             recent: Vec::new(),
             last_folder: None,
         }
@@ -893,6 +931,7 @@ impl eframe::App for App {
             dark: self.dark,
             side: self.sidebar.side,
             sidebar_visible: self.sidebar.visible,
+            animations: self.animations,
             recent: self.recent.clone(),
             last_folder: self.workspace.as_ref().map(|w| w.root.clone()),
         };
@@ -921,32 +960,58 @@ impl eframe::App for App {
             .frame(Frame::new().fill(c.panel))
             .show(ui, |ui| titlebar::show(self, ui));
 
-        if self.sidebar.visible && self.workspace.is_some() {
-            let panel = match self.sidebar.side {
+        // Side panel: both edges always get a panel that slides in or out, so moving it
+        // to the other side slides the old one away while the new one comes in. Only
+        // the panel on the chosen side holds the tree.
+        let has_folder = self.workspace.is_some();
+        for side in [Side::Left, Side::Right] {
+            let here = self.sidebar.side == side;
+            let mut open = here && self.sidebar.visible && has_folder;
+            let panel = match side {
                 Side::Left => Panel::left("codix-sidebar-left"),
                 Side::Right => Panel::right("codix-sidebar-right"),
             };
-            let actions = panel
+            let out = panel
                 .resizable(true)
+                .drag_to_open(false)
                 .default_size(272.0)
                 .min_size(180.0)
                 .max_size(640.0)
                 .frame(Frame::new().fill(c.panel))
-                .show(ui, |ui| {
-                    self.sidebar.show(self.workspace.as_mut(), ui, window)
-                })
-                .inner;
-            self.sidebar_actions(actions, &ctx);
+                .show_collapsible(ui, &mut open, |ui| {
+                    if here {
+                        self.sidebar.show(self.workspace.as_mut(), ui, window)
+                    } else {
+                        Vec::new()
+                    }
+                });
+            if here {
+                // Dragging the edge past the minimum width closes the panel.
+                if !open && self.sidebar.visible && has_folder {
+                    self.sidebar.visible = false;
+                }
+                if let Some(out) = out {
+                    self.sidebar_actions(out.inner, &ctx);
+                }
+            }
         }
 
-        if self.terminals.visible && !self.terminals.sessions.is_empty() {
-            Panel::bottom("codix-terminal")
-                .resizable(true)
-                .default_size(260.0)
-                .min_size(120.0)
-                .max_size((window.height() - 200.0).max(160.0))
-                .frame(Frame::new().fill(c.panel))
-                .show(ui, |ui| self.terminal_panel(ui));
+        let mut terminal_open = self.terminals.visible && !self.terminals.sessions.is_empty();
+        let was_open = terminal_open;
+        Panel::bottom("codix-terminal")
+            .resizable(true)
+            .drag_to_open(false)
+            .default_size(260.0)
+            .min_size(120.0)
+            .max_size((window.height() - 200.0).max(160.0))
+            .frame(Frame::new().fill(c.panel))
+            .show_collapsible(ui, &mut terminal_open, |ui| {
+                if !self.terminals.sessions.is_empty() {
+                    self.terminal_panel(ui);
+                }
+            });
+        if was_open && !terminal_open {
+            self.terminals.visible = false;
         }
 
         CentralPanel::no_frame().show(ui, |ui| self.central(ui));

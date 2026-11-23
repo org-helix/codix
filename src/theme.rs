@@ -371,6 +371,7 @@ fn style(style: &mut egui::Style) {
     s.menu_margin = Margin::same(8);
     s.combo_width = 160.0;
     s.text_edit_width = 160.0;
+    crate::motion::apply_style(style);
 
     let c = pal();
     let v = &mut style.visuals;

@@ -3,6 +3,7 @@
 //! egui caches the laid-out lines between frames, so an idle editor does no text layout.
 
 use super::buffer::Document;
+use crate::motion;
 use crate::theme::{self, pal};
 use eframe::egui::{
     self, Align2, CornerRadius, CursorIcon, Event, EventFilter, Id, ImeEvent, Key, Pos2, Rect,
@@ -137,20 +138,38 @@ pub fn show(doc: &mut Document, ui: &mut Ui, id: Id) {
             let last = ((viewport.max.y / LINE_HEIGHT).ceil() as usize).min(lines);
             let (cur_line, cur_col) = doc.line_col(doc.sel.head);
             let (sel_start, sel_end) = (doc.sel.start(), doc.sel.end());
-            let mut caret = None;
+
+            // The cursor (and the current-line highlight) glide to explicit moves — clicks,
+            // arrows, page keys — and snap while typing, like VS Code's "explicit" mode.
+            let ctx = ui.ctx().clone();
+            let typed = ctx.data_mut(|d| {
+                let seen = d.get_temp_mut_or_insert_with(id.with("version"), || doc.version);
+                std::mem::replace(seen, doc.version) != doc.version
+            });
+            let target_x = text_left
+                + layout(ui, doc, cur_line)
+                    .pos_from_cursor(CCursor::new(cur_col))
+                    .min
+                    .x;
+            let target_y = cur_line as f32 * LINE_HEIGHT;
+            let caret_x = motion::glide(&ctx, id.with("caret-x"), target_x, motion::CARET, typed);
+            let caret_y = motion::glide(&ctx, id.with("caret-y"), target_y, motion::CARET, typed);
+            if doc.sel.is_empty() {
+                let y = origin.y + caret_y;
+                painter.rect_filled(
+                    Rect::from_min_max(
+                        pos2(visible.left(), y),
+                        pos2(visible.right(), y + LINE_HEIGHT),
+                    ),
+                    CornerRadius::ZERO,
+                    c.faint,
+                );
+            }
 
             for line in first..last {
                 let y = origin.y + line as f32 * LINE_HEIGHT;
-                let row = Rect::from_min_max(
-                    pos2(visible.left(), y),
-                    pos2(visible.right(), y + LINE_HEIGHT),
-                );
                 let galley = layout(ui, doc, line);
                 let x_of = |col: usize| text_x + galley.pos_from_cursor(CCursor::new(col)).min.x;
-
-                if line == cur_line && doc.sel.is_empty() {
-                    painter.rect_filled(row, CornerRadius::ZERO, c.faint);
-                }
                 let start = doc.rope.line_to_char(line);
                 let len = doc.line_len(line);
                 if sel_start <= start + len && sel_end > start {
@@ -168,15 +187,13 @@ pub fn show(doc: &mut Document, ui: &mut Ui, id: Id) {
                     }
                 }
                 let text_y = y + (LINE_HEIGHT - galley.size().y) / 2.0;
-                if line == cur_line {
-                    caret = Some(Rect::from_min_size(
-                        pos2(x_of(cur_col) - 1.0, y + 2.0),
-                        vec2(2.0, LINE_HEIGHT - 4.0),
-                    ));
-                }
                 painter.galley(pos2(text_x, text_y), galley, c.body);
             }
-            if focused && let Some(caret) = caret {
+            let caret = Rect::from_min_size(
+                pos2(origin.x + caret_x - 1.0, origin.y + caret_y + 2.0),
+                vec2(2.0, LINE_HEIGHT - 4.0),
+            );
+            if focused && caret.intersects(visible) {
                 painter.rect_filled(caret, CornerRadius::ZERO, c.ring);
                 ui.ctx().output_mut(|o| {
                     o.ime = Some(egui::output::IMEOutput {

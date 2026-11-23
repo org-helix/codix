@@ -5,6 +5,7 @@
 //! its inner edge and remembered; Ctrl+B hides and shows it.
 
 use crate::i18n::tr;
+use crate::motion;
 use crate::theme::{self, pal};
 use crate::workspace::Workspace;
 use eframe::egui::{
@@ -43,6 +44,12 @@ pub struct Sidebar {
     reveal: bool,
     offset: f32,
     height: f32,
+    /// Selection of the previous frame, to tell a move from a shift.
+    last_selected: Option<PathBuf>,
+    /// Folder that just opened, and when its rows first appeared.
+    unfold: Option<(PathBuf, Option<f64>)>,
+    /// Where the dragged panel would land (kept while the preview fades out).
+    preview: Option<Rect>,
 }
 
 impl Sidebar {
@@ -53,8 +60,25 @@ impl Sidebar {
             reveal: false,
             offset: 0.0,
             height: 0.0,
+            last_selected: None,
+            unfold: None,
+            preview: None,
         }
     }
+
+    /// Animate the rows of `rel` in, if that folder is now open.
+    fn note_unfold(&mut self, ws: &mut Workspace, rel: &std::path::Path) {
+        if ws.is_expanded(rel) {
+            self.unfold = Some((rel.to_path_buf(), None));
+        }
+    }
+}
+
+/// A chevron pointing right, turned by `turn` × 90° (down when the folder is open).
+fn chevron(p: &egui::Painter, center: egui::Pos2, turn: f32, color: egui::Color32) {
+    let rot = egui::emath::Rot2::from_angle(turn * std::f32::consts::FRAC_PI_2);
+    let points = [vec2(-1.75, -3.5), vec2(1.75, 0.0), vec2(-1.75, 3.5)].map(|v| center + rot * v);
+    p.add(egui::Shape::line(points.to_vec(), Stroke::new(1.5, color)));
 }
 
 pub fn focus_id() -> Id {
@@ -75,6 +99,7 @@ impl Sidebar {
 
         // Header: drag it to the other side of the window to move the panel there.
         let drag = ui.interact(header, Id::unique("codix-sidebar-header"), Sense::drag());
+        let mut previewing = false;
         if drag.dragged() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
             if let Some(p) = ui.ctx().pointer_interact_pos() {
@@ -82,7 +107,7 @@ impl Sidebar {
                 if target != self.side {
                     // Preview where the panel will land.
                     let w = full.width();
-                    let zone = match target {
+                    self.preview = Some(match target {
                         Side::Left => Rect::from_min_size(
                             pos2(window.left(), full.top()),
                             vec2(w, full.height()),
@@ -91,22 +116,34 @@ impl Sidebar {
                             pos2(window.right() - w, full.top()),
                             vec2(w, full.height()),
                         ),
-                    };
-                    let painter = ui.ctx().layer_painter(egui::LayerId::new(
-                        egui::Order::Foreground,
-                        Id::unique("codix-dock-preview"),
-                    ));
-                    painter.rect_filled(zone, CornerRadius::same(12), c.fill_hover);
-                    painter.rect_stroke(
-                        zone.shrink(1.0),
-                        CornerRadius::same(12),
-                        Stroke::new(2.0, c.ring),
-                        StrokeKind::Inside,
-                    );
+                    });
+                    previewing = true;
                 }
             }
         } else if drag.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+        }
+        let shown = motion::fade(
+            ui.ctx(),
+            Id::unique("codix-dock-preview-fade"),
+            previewing,
+            motion::FAST,
+        );
+        if shown > 0.0
+            && let Some(zone) = self.preview
+        {
+            let mut painter = ui.ctx().layer_painter(egui::LayerId::new(
+                egui::Order::Foreground,
+                Id::unique("codix-dock-preview"),
+            ));
+            painter.multiply_opacity(shown);
+            painter.rect_filled(zone, CornerRadius::same(12), c.fill_hover);
+            painter.rect_stroke(
+                zone.shrink(1.0),
+                CornerRadius::same(12),
+                Stroke::new(2.0, c.ring),
+                StrokeKind::Inside,
+            );
         }
         if drag.drag_stopped()
             && let Some(p) = ui.ctx().pointer_interact_pos()
@@ -273,31 +310,86 @@ impl Sidebar {
         let mut clicked: Option<(PathBuf, bool)> = None;
         let rows = ws.rows();
         let count = rows.len();
+        let ctx = ui.ctx().clone();
+
+        // The selection highlight glides from row to row when the selection moves, and
+        // snaps when the same row only shifted (a folder above it opened or closed).
+        let selected_index = selected
+            .as_ref()
+            .and_then(|s| rows.iter().position(|r| &r.rel == s));
+        let moved = selected != self.last_selected;
+        let highlight_id = Id::unique("codix-tree-highlight");
+        let highlight = selected_index.map(|i| {
+            let snap = !moved || self.last_selected.is_none();
+            motion::glide(&ctx, highlight_id, i as f32, motion::FAST, snap)
+        });
+        self.last_selected = selected.clone();
+        let focus_fill = motion::fade(&ctx, id.with("focus"), focused, motion::FAST);
+
+        // Rows of a folder that just opened fade in and slide down into place.
+        let unfold = self.unfold.as_mut().and_then(|(folder, start)| {
+            let has_children = rows
+                .iter()
+                .any(|r| r.rel.parent() == Some(folder.as_path()));
+            if !has_children {
+                return None;
+            }
+            let start = *start.get_or_insert(ctx.input(|i| i.time));
+            Some((
+                folder.clone(),
+                motion::entering(&ctx, start, 0.0, motion::PANEL),
+            ))
+        });
+        if unfold.as_ref().is_some_and(|(_, p)| *p >= 1.0) {
+            self.unfold = None;
+        }
+
         // show_rows counts the item spacing in each row's height: rows touch, so none.
         ui.spacing_mut().item_spacing.y = 0.0;
         let out = scroll.show_rows(ui, ROW_HEIGHT, count, |ui, range| {
-            for row in &rows[range] {
-                let (r, resp) =
-                    ui.allocate_exact_size(vec2(ui.available_width(), ROW_HEIGHT), Sense::click());
-                let is_selected = selected.as_ref() == Some(&row.rel);
-                let p = ui.painter();
-                let fill = if is_selected {
-                    Some(if focused { c.selected } else { c.fill_active })
-                } else if resp.hovered() {
-                    Some(c.fill_hover)
-                } else {
-                    None
-                };
-                let row_rect = r.shrink2(vec2(6.0, 1.0));
-                if let Some(fill) = fill {
-                    p.rect_filled(row_rect, CornerRadius::same(8), fill);
+            let top = ui.cursor().top() - range.start as f32 * ROW_HEIGHT;
+            let width = ui.available_width();
+            if let Some(at) = highlight {
+                let r = Rect::from_min_size(
+                    pos2(ui.cursor().left(), top + at * ROW_HEIGHT),
+                    vec2(width, ROW_HEIGHT),
+                )
+                .shrink2(vec2(6.0, 1.0));
+                let fill = c.fill_active.lerp_to_gamma(c.selected, focus_fill);
+                ui.painter().rect_filled(r, CornerRadius::same(8), fill);
+                if focus_fill > 0.0 {
+                    ui.painter().rect_stroke(
+                        r,
+                        CornerRadius::same(8),
+                        Stroke::new(1.0, c.ring.gamma_multiply(focus_fill)),
+                        StrokeKind::Inside,
+                    );
                 }
-                if is_selected && focused {
-                    p.rect_stroke(
+            }
+            for row in &rows[range] {
+                let (r, resp) = ui.allocate_exact_size(vec2(width, ROW_HEIGHT), Sense::click());
+                let is_selected = selected.as_ref() == Some(&row.rel);
+                let mut p = ui.painter().clone();
+                let mut r = r;
+                if let Some((folder, t)) = &unfold
+                    && row.rel.starts_with(folder)
+                    && &row.rel != folder
+                {
+                    p.multiply_opacity(*t);
+                    r = r.translate(vec2(0.0, -(1.0 - t) * ROW_HEIGHT / 3.0));
+                }
+                let row_rect = r.shrink2(vec2(6.0, 1.0));
+                let hover = motion::fade(
+                    &ctx,
+                    Id::unique(("codix-row-hover", &row.rel)),
+                    resp.hovered() && !is_selected,
+                    motion::FAST,
+                );
+                if hover > 0.0 {
+                    p.rect_filled(
                         row_rect,
                         CornerRadius::same(8),
-                        Stroke::new(1.0, c.ring),
-                        StrokeKind::Inside,
+                        c.fill_hover.gamma_multiply(hover),
                     );
                 }
                 let mut x = r.left() + 14.0;
@@ -308,18 +400,13 @@ impl Sidebar {
                 }
                 let y = r.center().y;
                 if row.is_dir {
-                    let chevron = if row.expanded {
-                        Icon::ChevronDown
-                    } else {
-                        Icon::ChevronRight
-                    };
-                    p.text(
-                        pos2(x + 5.0, y),
-                        Align2::CENTER_CENTER,
-                        chevron.unicode(),
-                        FontId::new(12.0, theme::icons()),
-                        c.muted,
+                    let turn = motion::fade(
+                        &ctx,
+                        Id::unique(("codix-row-chevron", &row.rel)),
+                        row.expanded,
+                        motion::PANEL,
                     );
+                    chevron(&p, pos2(x + 5.0, y), turn, c.muted);
                 }
                 x += 14.0;
                 p.text(
@@ -338,8 +425,11 @@ impl Sidebar {
                 );
                 let clip =
                     Rect::from_min_max(pos2(x, r.top()), pos2(row_rect.right() - 4.0, r.bottom()));
-                ui.painter_at(clip)
-                    .galley(pos2(x, y - galley.size().y / 2.0), galley, name_color);
+                p.with_clip_rect(clip.intersect(p.clip_rect())).galley(
+                    pos2(x, y - galley.size().y / 2.0),
+                    galley,
+                    name_color,
+                );
 
                 if resp.clicked() {
                     clicked = Some((row.rel.clone(), row.is_dir));
@@ -386,6 +476,7 @@ impl Sidebar {
             ws.selected = Some(rel.clone());
             if is_dir {
                 ws.toggle(&rel);
+                self.note_unfold(ws, &rel);
             } else {
                 actions.push(Action::Open(ws.abs(&rel)));
             }
@@ -426,6 +517,7 @@ impl Sidebar {
                     }
                 } else {
                     ws.set_expanded(&rel, true);
+                    self.note_unfold(ws, &rel);
                 }
             }
             if pressed(Key::ArrowLeft) {
@@ -439,6 +531,7 @@ impl Sidebar {
             if pressed(Key::Enter) || pressed(Key::Space) {
                 if is_dir {
                     ws.toggle(&rel);
+                    self.note_unfold(ws, &rel);
                 } else {
                     actions.push(Action::Open(ws.abs(&rel)));
                 }

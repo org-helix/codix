@@ -268,6 +268,11 @@ impl Workspace {
         None
     }
 
+    /// The folder is in the tree and open.
+    pub fn is_expanded(&mut self, rel: &Path) -> bool {
+        self.entry_mut(rel).is_some_and(|e| e.expanded)
+    }
+
     /// Expand or collapse a folder.
     pub fn toggle(&mut self, rel: &Path) {
         let expanded = self.entry_mut(rel).map(|e| e.expanded);
