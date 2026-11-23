@@ -296,8 +296,8 @@ pub const ALL: &[Info] = &[
         Section::Shortcuts,
         ("Raccourcis clavier", "Keyboard shortcuts"),
         (
-            "Cliquez sur un raccourci puis appuyez sur la nouvelle combinaison.",
-            "Click a shortcut, then press the new key combination.",
+            "Cliquez sur un raccourci, appuyez sur la nouvelle combinaison, puis validez.",
+            "Click a shortcut, press the new key combination, then apply it.",
         ),
     ),
 ];

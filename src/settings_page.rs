@@ -27,7 +27,32 @@ pub struct SettingsPage {
     /// Setting to bring into view and ring, with when it was asked.
     pub spotlight: Option<(Key, f64, bool)>,
     /// Command waiting for its new shortcut.
-    pub capturing: Option<Command>,
+    pub capturing: Option<Capture>,
+}
+
+/// A shortcut being chosen: the keys pressed so far are only a preview until validated.
+pub struct Capture {
+    pub command: Command,
+    pub pending: Option<Shortcut>,
+}
+
+/// What a key press does while a shortcut is being chosen.
+#[derive(Debug, PartialEq, Eq)]
+enum CaptureKey {
+    Validate,
+    Cancel,
+    Preview(Shortcut),
+}
+
+/// Enter alone validates, Escape alone cancels; anything else is the new combination
+/// (Enter and Escape with a modifier can be shortcuts).
+fn capture_key(key: egui::Key, modifiers: egui::Modifiers) -> CaptureKey {
+    let bare = !modifiers.command && !modifiers.shift && !modifiers.alt;
+    match key {
+        egui::Key::Enter if bare => CaptureKey::Validate,
+        egui::Key::Escape if bare => CaptureKey::Cancel,
+        _ => CaptureKey::Preview(Shortcut::from_press(key, modifiers)),
+    }
 }
 
 impl SettingsPage {
@@ -324,43 +349,37 @@ fn shortcuts(app: &mut App, ui: &mut Ui, filter: &str) {
     });
     ui.add_space(8.0);
 
-    // A key press while capturing becomes the command's new shortcut.
-    if let Some(cmd) = app.settings_page.capturing {
-        let pressed = ctx.input(|i| {
-            i.events.iter().find_map(|e| match e {
+    // While a shortcut is being chosen, every key press is taken here: it previews the
+    // combination (nothing else reacts to it) until Enter validates or Escape cancels.
+    let mut validate = false;
+    if app.settings_page.capturing.is_some() {
+        let presses: Vec<(egui::Key, egui::Modifiers)> = ctx.input_mut(|i| {
+            let mut out = Vec::new();
+            i.events.retain(|e| match e {
                 Event::Key {
                     key,
-                    pressed: true,
+                    pressed,
                     modifiers,
                     ..
-                } => Some(Shortcut::from_press(*key, *modifiers)),
-                _ => None,
-            })
+                } => {
+                    if *pressed {
+                        out.push((*key, *modifiers));
+                    }
+                    false
+                }
+                Event::Text(_) | Event::Copy | Event::Cut | Event::Paste(_) => false,
+                _ => true,
+            });
+            out
         });
-        if let Some(shortcut) = pressed {
-            app.settings_page.capturing = None;
-            if shortcut.key != egui::Key::Escape || shortcut.ctrl || shortcut.alt || shortcut.shift
-            {
-                let info = commands::info(cmd);
-                app.settings
-                    .keybindings
-                    .insert(info.id.to_owned(), shortcut.to_text());
-                let clashes: Vec<&str> = app
-                    .keymap
-                    .conflicts(shortcut, cmd)
-                    .into_iter()
-                    .map(|c| commands::info(c).title())
-                    .collect();
-                if !clashes.is_empty() {
-                    let label = shortcut.label();
-                    let list = clashes.join(", ");
-                    app.notify(
-                        tf!(
-                            "{label} sert aussi à : {list}",
-                            "{label} is also used by: {list}"
-                        ),
-                        false,
-                    );
+        for (key, modifiers) in presses {
+            match capture_key(key, modifiers) {
+                CaptureKey::Validate => validate = true,
+                CaptureKey::Cancel => app.settings_page.capturing = None,
+                CaptureKey::Preview(s) => {
+                    if let Some(cap) = &mut app.settings_page.capturing {
+                        cap.pending = Some(s);
+                    }
                 }
             }
         }
@@ -371,13 +390,28 @@ fn shortcuts(app: &mut App, ui: &mut Ui, filter: &str) {
         if !filter_matches_section && !matches(filter, &[info.title(), info.category.title()]) {
             continue;
         }
-        let capturing = app.settings_page.capturing == Some(info.command);
+        let capture = app
+            .settings_page
+            .capturing
+            .as_ref()
+            .filter(|cap| cap.command == info.command);
+        let capturing = capture.is_some();
+        let pending = capture.and_then(|cap| cap.pending);
+        let clashes: Vec<&str> = pending
+            .map(|s| {
+                app.keymap
+                    .conflicts(s, info.command)
+                    .into_iter()
+                    .map(|c| commands::info(c).title())
+                    .collect()
+            })
+            .unwrap_or_default();
         let overridden = app.settings.keybindings.contains_key(info.id);
         ui.horizontal(|ui| {
             ui.set_width(width);
             ui.add_space(12.0);
             ui.vertical(|ui| {
-                ui.set_width(width - CONTROL - 60.0);
+                ui.set_width(width - CONTROL - 140.0);
                 ui.add_space(6.0);
                 ui.label(RichText::new(info.title()).color(c.text));
                 ui.label(
@@ -389,50 +423,71 @@ fn shortcuts(app: &mut App, ui: &mut Ui, filter: &str) {
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(12.0);
-                if overridden
-                    && theme::icon_button(
-                        ui,
-                        Icon::RotateCcw,
-                        tr(
-                            "Rétablir le raccourci par défaut",
-                            "Restore the default shortcut",
-                        ),
-                    )
-                    .clicked()
-                {
-                    app.settings.keybindings.remove(info.id);
-                }
-                if app.keymap.shortcut(info.command).is_some()
-                    && theme::icon_button(
-                        ui,
-                        Icon::X,
-                        tr("Retirer le raccourci", "Remove the shortcut"),
-                    )
-                    .clicked()
-                {
-                    app.settings
-                        .keybindings
-                        .insert(info.id.to_owned(), String::new());
-                }
-                let text = if capturing {
-                    tr("Appuyez sur les touches…", "Press the keys…").to_owned()
-                } else {
-                    let label = app.keymap.label(info.command);
-                    if label.is_empty() {
-                        "—".to_owned()
-                    } else {
-                        label
+                if capturing {
+                    if theme::ghost_button(ui, tr("Annuler", "Cancel")).clicked() {
+                        app.settings_page.capturing = None;
                     }
+                    let ok = ui
+                        .add_enabled_ui(pending.is_some(), |ui| {
+                            theme::primary_button(ui, tr("Valider", "Apply"))
+                        })
+                        .inner;
+                    if ok.clicked() {
+                        validate = true;
+                    }
+                } else {
+                    if overridden
+                        && theme::icon_button(
+                            ui,
+                            Icon::RotateCcw,
+                            tr(
+                                "Rétablir le raccourci par défaut",
+                                "Restore the default shortcut",
+                            ),
+                        )
+                        .clicked()
+                    {
+                        app.settings.keybindings.remove(info.id);
+                    }
+                    if app.keymap.shortcut(info.command).is_some()
+                        && theme::icon_button(
+                            ui,
+                            Icon::X,
+                            tr("Retirer le raccourci", "Remove the shortcut"),
+                        )
+                        .clicked()
+                    {
+                        app.settings
+                            .keybindings
+                            .insert(info.id.to_owned(), String::new());
+                    }
+                }
+                let text = match (capturing, pending) {
+                    (true, Some(s)) => s.label(),
+                    (true, None) => tr("Appuyez sur les touches…", "Press the keys…").to_owned(),
+                    _ => {
+                        let label = app.keymap.label(info.command);
+                        if label.is_empty() {
+                            "—".to_owned()
+                        } else {
+                            label
+                        }
+                    }
+                };
+                let color = if capturing && pending.is_none() {
+                    c.muted
+                } else {
+                    c.text
                 };
                 let button = egui::Button::new(
                     RichText::new(text)
                         .family(egui::FontFamily::Monospace)
-                        .color(if capturing { c.link } else { c.text }),
+                        .color(color),
                 )
                 .min_size(vec2(150.0, 30.0));
                 let resp = ui.add(button).on_hover_text(tr(
-                    "Cliquez puis appuyez sur la nouvelle combinaison (Échap pour annuler)",
-                    "Click, then press the new combination (Escape to cancel)",
+                    "Cliquez, appuyez sur la nouvelle combinaison, puis validez",
+                    "Click, press the new combination, then apply",
                 ));
                 if capturing {
                     ui.painter().rect_stroke(
@@ -443,10 +498,83 @@ fn shortcuts(app: &mut App, ui: &mut Ui, filter: &str) {
                     );
                 }
                 if resp.clicked() {
-                    app.settings_page.capturing = if capturing { None } else { Some(info.command) };
+                    app.settings_page.capturing = if capturing {
+                        None
+                    } else {
+                        Some(Capture {
+                            command: info.command,
+                            pending: None,
+                        })
+                    };
                 }
             });
         });
+        if capturing {
+            // Under the row: how to finish, and what the keys are already used for.
+            ui.horizontal(|ui| {
+                ui.add_space(12.0);
+                ui.vertical(|ui| {
+                    ui.label(
+                        RichText::new(tr(
+                            "Entrée pour valider, Échap pour annuler. Le raccourci actuel reste actif jusqu'à la validation.",
+                            "Enter to apply, Escape to cancel. The current shortcut keeps working until you apply.",
+                        ))
+                        .size(12.0)
+                        .color(c.muted),
+                    );
+                    if !clashes.is_empty() {
+                        ui.add_space(2.0);
+                        ui.label(
+                            RichText::new(tf!(
+                                "Déjà utilisé par : {}. Valider l'attribue aussi à cette commande.",
+                                "Already used by: {}. Applying gives it to this command too.",
+                                clashes.join(", ")
+                            ))
+                            .size(12.0)
+                            .color(c.error),
+                        );
+                    }
+                    ui.add_space(8.0);
+                });
+            });
+        }
+    }
+
+    // Apply the previewed combination.
+    if validate
+        && let Some(Capture {
+            command,
+            pending: Some(shortcut),
+        }) = app.settings_page.capturing.take()
+    {
+        let info = commands::info(command);
+        app.settings
+            .keybindings
+            .insert(info.id.to_owned(), shortcut.to_text());
+        let label = shortcut.label();
+        let title = info.title();
+        app.notify(tf!("{label} : {title}", "{label}: {title}"), false);
     }
     ui.add_space(8.0);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eframe::egui::{Key as K, Modifiers};
+
+    #[test]
+    fn enter_validates_escape_cancels_and_other_keys_only_preview() {
+        assert_eq!(capture_key(K::Enter, Modifiers::NONE), CaptureKey::Validate);
+        assert_eq!(capture_key(K::Escape, Modifiers::NONE), CaptureKey::Cancel);
+        assert_eq!(
+            capture_key(K::K, Modifiers::COMMAND),
+            CaptureKey::Preview(Shortcut::parse("Ctrl+K").unwrap())
+        );
+        // With a modifier, Enter is a combination like any other.
+        assert_eq!(
+            capture_key(K::Enter, Modifiers::COMMAND),
+            CaptureKey::Preview(Shortcut::parse("Ctrl+Enter").unwrap())
+        );
+    }
 }
