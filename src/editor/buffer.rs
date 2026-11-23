@@ -64,6 +64,8 @@ pub struct Document {
     pub suggest: Option<Suggest>,
     /// Words of the file for suggestions, with the version they were read at.
     pub words: (u64, Vec<String>),
+    /// Syntax colours (lexer and cached line states).
+    pub syntax: crate::syntax::Highlighter,
 }
 
 impl Document {
@@ -86,6 +88,7 @@ impl Document {
             .unwrap_or_default();
         doc.icon = icons::for_file(&doc.name);
         doc.language = crate::languages::of_path(path);
+        doc.syntax = crate::syntax::Highlighter::new(doc.language);
         Ok(doc)
     }
 
@@ -144,6 +147,7 @@ impl Document {
             rows: Default::default(),
             suggest: None,
             words: (u64::MAX, Vec::new()),
+            syntax: crate::syntax::Highlighter::new(None),
         }
     }
 
@@ -218,6 +222,11 @@ impl Document {
         }
         let before = self.sel;
         let removed = self.rope.slice(start..end).to_string();
+        self.syntax.edited(
+            self.rope.char_to_line(start),
+            removed.matches('\n').count(),
+            text.matches('\n').count(),
+        );
         self.rope.remove(start..end);
         self.rope.insert(start, text);
         let head = start + text.chars().count();
@@ -440,13 +449,17 @@ impl Document {
     }
 
     pub fn undo(&mut self) {
-        if let Some(sel) = self.history.undo(&mut self.rope) {
+        if let Some((sel, at)) = self.history.undo(&mut self.rope) {
+            self.syntax
+                .reset_from(self.rope.char_to_line(at.min(self.rope.len_chars())));
             self.set_selection(sel);
         }
     }
 
     pub fn redo(&mut self) {
-        if let Some(sel) = self.history.redo(&mut self.rope) {
+        if let Some((sel, at)) = self.history.redo(&mut self.rope) {
+            self.syntax
+                .reset_from(self.rope.char_to_line(at.min(self.rope.len_chars())));
             self.set_selection(sel);
         }
     }

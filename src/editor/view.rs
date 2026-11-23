@@ -237,12 +237,20 @@ pub fn show(doc: &mut Document, ui: &mut Ui, id: Id, opt: &Options) {
             }
 
             let mut numbers = Vec::new();
+            let mut spans = Vec::new();
+            let colour = s.syntax_colours && doc.syntax.has_language();
             let mut row = first;
             while row < last {
                 let (line, seg_index) = doc.rows.line_of(row);
                 let segs = doc.rows.segments_of(&doc.rope, line);
                 let line_start = doc.rope.line_to_char(line);
                 let line_len = doc.line_len(line);
+                let coloured = colour && doc.syntax.spans(&doc.rope, line, &mut spans);
+                let text = if coloured {
+                    crate::syntax::line_text(&doc.rope, line).into_owned()
+                } else {
+                    String::new()
+                };
                 for (i, seg) in segs.iter().enumerate().skip(seg_index) {
                     if row >= last {
                         break;
@@ -274,7 +282,12 @@ pub fn show(doc: &mut Document, ui: &mut Ui, id: Id, opt: &Options) {
                         }
                     }
                     let text_y = y + (lh - galley.size().y) / 2.0;
-                    painter.galley(pos2(text_x, text_y), galley, c.body);
+                    let painted = if coloured {
+                        geo.coloured_galley(ui, &text, &spans, seg.clone())
+                    } else {
+                        galley
+                    };
+                    painter.galley(pos2(text_x, text_y), painted, c.body);
                     row += 1;
                 }
             }
@@ -348,6 +361,42 @@ impl Geometry {
             .collect();
         ui.painter()
             .layout_no_wrap(text, self.font.clone(), egui::Color32::PLACEHOLDER)
+    }
+
+    /// The same segment as [`Self::galley`] (same glyphs, same places), coloured by
+    /// syntax `spans` of the whole line `text`.
+    fn coloured_galley(
+        &self,
+        ui: &Ui,
+        text: &str,
+        spans: &[crate::syntax::Span],
+        seg: Range<usize>,
+    ) -> std::sync::Arc<egui::Galley> {
+        let mut bytes = text.char_indices().map(|(b, _)| b).chain([text.len()]);
+        let a = bytes.nth(seg.start).unwrap_or(text.len());
+        let b = if seg.end > seg.start {
+            bytes.nth(seg.end - seg.start - 1).unwrap_or(text.len())
+        } else {
+            a
+        };
+        let c = pal();
+        let mut job = egui::text::LayoutJob::default();
+        let mut start = 0;
+        for &(end, kind) in spans {
+            let (x, y) = (start.max(a), end.min(b));
+            if x < y {
+                job.append(
+                    &text[x..y],
+                    0.0,
+                    egui::TextFormat::simple(self.font.clone(), c.syntax.colour(kind, c.body)),
+                );
+            }
+            start = end;
+            if start >= b {
+                break;
+            }
+        }
+        ui.painter().layout_job(job)
     }
 
     /// Visual row and x (from the text's left edge) of a position.

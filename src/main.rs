@@ -14,6 +14,7 @@ mod palette;
 mod settings;
 mod settings_page;
 mod sidebar;
+mod syntax;
 mod terminal;
 mod theme;
 mod titlebar;

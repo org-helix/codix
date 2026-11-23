@@ -67,6 +67,42 @@ pub struct Ansi {
     pub cursor: Color32,
 }
 
+/// Colours of the code, one per [`crate::syntax::Kind`]. Every one reaches WCAG AA on
+/// the canvas, and 3:1 on the selection.
+pub struct Syntax {
+    pub comment: Color32,
+    pub keyword: Color32,
+    pub string: Color32,
+    pub escape: Color32,
+    pub number: Color32,
+    pub function: Color32,
+    pub type_: Color32,
+    pub variable: Color32,
+    pub property: Color32,
+    pub meta: Color32,
+    pub tag: Color32,
+}
+
+impl Syntax {
+    pub fn colour(&self, kind: crate::syntax::Kind, text: Color32) -> Color32 {
+        use crate::syntax::Kind;
+        match kind {
+            Kind::Text => text,
+            Kind::Comment => self.comment,
+            Kind::Keyword => self.keyword,
+            Kind::String => self.string,
+            Kind::Escape => self.escape,
+            Kind::Number | Kind::Constant => self.number,
+            Kind::Function | Kind::Heading => self.function,
+            Kind::Type => self.type_,
+            Kind::Variable => self.variable,
+            Kind::Property => self.property,
+            Kind::Meta => self.meta,
+            Kind::Tag => self.tag,
+        }
+    }
+}
+
 /// Semantic colours. UI code only ever reads these, through [`pal`].
 pub struct Palette {
     pub dark: bool,
@@ -108,6 +144,7 @@ pub struct Palette {
     pub on_inverse: Color32,
     pub tints: Tints,
     pub ansi: Ansi,
+    pub syntax: Syntax,
 }
 
 pub const LIGHT: Palette = Palette {
@@ -172,6 +209,21 @@ pub const LIGHT: Palette = Palette {
         foreground: INK,
         cursor: RED,
     },
+    // Helix: extrapolated — the hues of the ANSI colours above, deepened for AA on Amber.
+    // Keywords and tags take the Helix Red, functions an amber, types a teal.
+    syntax: Syntax {
+        comment: rgb(0x7A6A5C),
+        keyword: RED,
+        string: rgb(0x4F6B2E),
+        escape: rgb(0x8A5300),
+        number: rgb(0x9A3F6E),
+        function: rgb(0x8A5300),
+        type_: rgb(0x2E6E68),
+        variable: rgb(0x2F5D8C),
+        property: DUSTY,
+        meta: rgb(0x6E4A9E),
+        tag: RED,
+    },
 };
 
 pub const DARK: Palette = Palette {
@@ -235,6 +287,21 @@ pub const DARK: Palette = Palette {
         ],
         foreground: AMBER,
         cursor: BLUSH,
+    },
+    // Helix: extrapolated — soft, warm-leaning hues on the ink canvas. Keywords and tags
+    // take Red lightened, fields a peach, variables a soft blue.
+    syntax: Syntax {
+        comment: rgb(0x9A8C7E),
+        keyword: rgb(0xE8896A),
+        string: rgb(0xB9C98C),
+        escape: rgb(0xECC27A),
+        number: rgb(0xE3A6C8),
+        function: rgb(0xECC27A),
+        type_: rgb(0x8ED1C6),
+        variable: rgb(0xA9C4E6),
+        property: rgb(0xF0B48A),
+        meta: rgb(0xC9A3E6),
+        tag: rgb(0xE8896A),
     },
 };
 
@@ -568,6 +635,35 @@ mod tests {
                         name(p)
                     );
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn code_colours_meet_wcag_aa() {
+        for p in [&LIGHT, &DARK] {
+            let s = &p.syntax;
+            for (colour, what) in [
+                (s.comment, "comment"),
+                (s.keyword, "keyword"),
+                (s.string, "string"),
+                (s.escape, "escape"),
+                (s.number, "number"),
+                (s.function, "function"),
+                (s.type_, "type"),
+                (s.variable, "variable"),
+                (s.property, "property"),
+                (s.meta, "meta"),
+                (s.tag, "tag"),
+            ] {
+                let ratio = contrast(colour, p.canvas);
+                assert!(ratio >= 4.5, "{}: {what} is {ratio:.2}:1", name(p));
+                let ratio = contrast(colour, p.selected);
+                assert!(
+                    ratio >= 3.0,
+                    "{}: {what} on the selection is {ratio:.2}:1",
+                    name(p)
+                );
             }
         }
     }

@@ -71,6 +71,12 @@ struct Step {
     after: Selection,
 }
 
+impl Step {
+    fn first_at(&self) -> usize {
+        self.changes.iter().map(|c| c.at).min().unwrap_or(0)
+    }
+}
+
 #[derive(Default)]
 pub struct History {
     undo: Vec<Step>,
@@ -129,26 +135,31 @@ impl History {
     }
 
     /// Undo one step; returns the selection to restore.
-    pub fn undo(&mut self, rope: &mut Rope) -> Option<Selection> {
+    /// Undo the last step: the selection before it, and the first position it touched.
+    pub fn undo(&mut self, rope: &mut Rope) -> Option<(Selection, usize)> {
         let step = self.undo.pop()?;
         for change in step.changes.iter().rev() {
             change.revert(rope);
         }
         let selection = step.before;
+        let at = step.first_at();
         self.redo.push(step);
         self.open = false;
-        Some(selection)
+        Some((selection, at))
     }
 
-    pub fn redo(&mut self, rope: &mut Rope) -> Option<Selection> {
+    /// Redo the last undone step: the selection after it, and the first position it
+    /// touched.
+    pub fn redo(&mut self, rope: &mut Rope) -> Option<(Selection, usize)> {
         let step = self.redo.pop()?;
         for change in &step.changes {
             change.apply(rope);
         }
         let selection = step.after;
+        let at = step.first_at();
         self.undo.push(step);
         self.open = false;
-        Some(selection)
+        Some((selection, at))
     }
 }
 
@@ -197,7 +208,7 @@ mod tests {
         type_at(&mut h, &mut rope, 4, "é");
         assert_eq!(rope.to_string(), "fn mé");
         assert!(h.is_dirty());
-        assert_eq!(h.undo(&mut rope), Some(Selection::caret(2)));
+        assert_eq!(h.undo(&mut rope).map(|u| u.0), Some(Selection::caret(2)));
         assert_eq!(rope.to_string(), "fn");
         assert!(!h.is_dirty());
         h.redo(&mut rope);
@@ -227,7 +238,7 @@ mod tests {
         type_at(&mut h, &mut rope, 0, "a");
         h.undo(&mut rope);
         type_at(&mut h, &mut rope, 0, "b");
-        assert_eq!(h.redo(&mut rope), None);
+        assert_eq!(h.redo(&mut rope).map(|u| u.0), None);
         assert_eq!(rope.to_string(), "b");
     }
 }

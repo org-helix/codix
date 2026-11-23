@@ -22,6 +22,8 @@ pub struct Settings {
     pub word_wrap: bool,
     pub line_numbers: bool,
     pub highlight_line: bool,
+    /// Colour keywords, functions, strings, comments… by language.
+    pub syntax_colours: bool,
     /// The text cursor glides to clicks and arrow moves.
     pub smooth_caret: bool,
     /// …and also while typing.
@@ -52,6 +54,7 @@ impl Default for Settings {
             word_wrap: false,
             line_numbers: true,
             highlight_line: true,
+            syntax_colours: true,
             smooth_caret: true,
             caret_while_typing: false,
             animations: None,
@@ -114,6 +117,7 @@ pub enum Key {
     WordWrap,
     LineNumbers,
     HighlightLine,
+    SyntaxColours,
     SmoothCaret,
     CaretWhileTyping,
     SuggestWhileTyping,
@@ -202,6 +206,15 @@ pub const ALL: &[Info] = &[
         (
             "Fond léger derrière la ligne du curseur.",
             "A light fill behind the cursor's line.",
+        ),
+    ),
+    info(
+        Key::SyntaxColours,
+        Section::Editor,
+        ("Coloration syntaxique", "Syntax colouring"),
+        (
+            "Colore les mots-clés, fonctions, types, variables, chaînes et commentaires selon le langage du fichier.",
+            "Colours keywords, functions, types, variables, strings and comments by the file's language.",
         ),
     ),
     info(
@@ -318,7 +331,7 @@ mod tests {
         for (i, k) in keys.iter().enumerate() {
             assert!(!keys[i + 1..].contains(k), "{k:?} described twice");
         }
-        assert_eq!(keys.len(), 16);
+        assert_eq!(keys.len(), 17);
     }
 
     #[test]

@@ -248,6 +248,9 @@ fn control(app: &mut App, ui: &mut Ui, key: Key) {
         Key::HighlightLine => {
             controls::switch(ui, &mut s.highlight_line, settings::info_of(key).title());
         }
+        Key::SyntaxColours => {
+            controls::switch(ui, &mut s.syntax_colours, settings::info_of(key).title());
+        }
         Key::SmoothCaret => {
             controls::switch(ui, &mut s.smooth_caret, settings::info_of(key).title());
         }
