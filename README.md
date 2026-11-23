@@ -2,7 +2,7 @@
 
 A fast, plain code editor for Windows, Linux and macOS. Open a folder, browse its files, edit them, and run a terminal in it. It is a single native binary written in Rust with [egui](https://github.com/emilk/egui), with no account, no telemetry and no network access.
 
-This is the first version: it does the essentials and nothing else. Syntax highlighting, search, language servers and extensions will come later.
+It does the essentials: a folder tree, a simple editor, a terminal, a command palette, settings, and extensions for formatting and completion. Syntax highlighting, search and language servers will come later.
 
 ## Features
 
@@ -11,15 +11,33 @@ This is the first version: it does the essentials and nothing else. Syntax highl
   - Keyboard: arrows to move, `→`/`←` to expand and collapse, `Enter` to open.
   - Right-click: open a terminal here, copy the path or the relative path, show in the file manager.
 - **File icons**: each kind of file has its own glyph (Rust, C/C++, Go, Java, C#, Python, JavaScript, TypeScript, React, HTML, CSS, JSON, TOML, YAML, Markdown, images, fonts, archives, binaries, lock files, `.env`, `Cargo.toml`, `Dockerfile`, `.gitignore`, `LICENSE`, `README`…) and a colour for its family. Special folders (`src`, `.github`, `tests`, `assets`, `target`, `node_modules`…) have their own icons; generated folders are dimmed.
-- **Editor**: files open in tabs (a dot marks unsaved ones). Typing, selection with the mouse and keyboard, word moves (`Ctrl+←/→`), undo/redo (`Ctrl+Z`, `Ctrl+Y`), copy/cut/paste, `Tab`/`Shift+Tab` to indent, `Enter` keeps the indentation, `Ctrl+S` to save, `Ctrl+W` to close, `Ctrl+Tab` to switch. Only the visible lines are laid out, so large files scroll as smoothly as small ones. Line endings (`\n` or `\r\n`) and a UTF-8 BOM are kept as found. Binary files are not shown, and files that are not UTF-8 open read-only.
+- **Editor**: files open in tabs (a dot marks unsaved ones). Typing, selection with the mouse and keyboard, word moves (`Ctrl+←/→`), undo/redo (`Ctrl+Z`, `Ctrl+Y`), copy/cut/paste, `Tab`/`Shift+Tab` to indent, `Enter` keeps the indentation, `Ctrl+S` to save, `Ctrl+W` to close, `Ctrl+Tab` to switch. Long lines can wrap (`Alt+Z`); Up and Down then move by screen rows. Only the visible lines are laid out, so large files scroll as smoothly as small ones. Line endings (`\n` or `\r\n`) and a UTF-8 BOM are kept as found. Binary files are not shown, and files that are not UTF-8 open read-only.
+- **Command palette**: `Ctrl+Shift+P` (or `F1`), or `>` typed in the search box at the top of the window, lists every command and every setting by name (fuzzy, accents ignored). Enter runs the command or opens the setting on the Settings page. Without `>` (`Ctrl+P`, or a click on the search box) it finds files of the folder.
+- **Settings** (`Ctrl+,`, a tab): font size, interface zoom, tab size, word wrap, line numbers, current-line highlight, smooth cursor and cursor animation while typing, suggestions while typing, theme, language, animations (system, on, off), terminal program, format on save, reopening the last folder. Changes apply at once and are remembered.
+- **Keyboard shortcuts**: every command can be rebound on the Settings page (click a shortcut, press the new keys); a clash with another command is pointed out, and each shortcut can be reset or removed.
+- **Extensions** (`Ctrl+Shift+X`, a tab): bundles that add formatters and completion data. Two come with codix and are turned on there:
+  - **Formatting** formats the file (`Shift+Alt+F`, or on every save) with the usual tool of its language when it is installed (rustfmt, ruff or Black, Prettier, clang-format, gofmt, taplo, shfmt, StyLua). Every other file gets its trailing spaces removed and a single final line break. The page shows which tools were found.
+  - **Suggestions** completes Python, JavaScript/TypeScript, Java, Rust, PHP and C/C++ while typing (or with `Ctrl+Space`): keywords, common built-ins, code templates (snippets with a first placeholder selected) and the words of the file. Tab or Enter accepts.
+  - Other bundles are imported with **Import a bundle…**, or dropped on the window: a `.codixext` (a zip of the bundle's folder), a `.zip`, a folder, or a bare `codix-extension.toml`. They are copied into the app's data folder and start disabled; the page lists the programs they may run. Downloading from an online catalogue will come later.
 - **Terminal**: a real terminal in the bottom panel (`Ctrl+`` ` or `Ctrl+J`; on AZERTY keyboards `Ctrl+²`), started in the open folder: PowerShell 7 if installed, otherwise Windows PowerShell on Windows, your `$SHELL` elsewhere. Several terminals can be open (`Ctrl+Shift+`` `). Colours, cursor keys, full-screen programs, scrollback (mouse wheel) and selection work; `Ctrl+C` copies a selection and otherwise interrupts, `Ctrl+V` pastes.
-- **Title bar**: codix draws its own, with the menus, the file and folder names and the window buttons.
-- **Themes and languages**: dark (default) or light, French (default) or English, under **View**. Both apply at once and are remembered.
+- **Title bar**: codix draws its own, with the menus, the search box (file and folder names) and the window buttons.
+- **Themes and languages**: dark (default) or light, French (default) or English, under **View** or in Settings. Both apply at once and are remembered.
+- **Animations**: panels slide, tabs rise, the tree's selection and the text cursor glide, lists fade in (Dusk tempos: 150 ms for states, 200 ms for panels). They follow the system's "show animations" setting and can be turned off.
 
 ## Shortcuts
 
+Defaults; all can be changed on the Settings page.
+
 | Shortcut | Action |
 |---|---|
+| `Ctrl+Shift+P`, `F1` | Command palette (commands and settings) |
+| `Ctrl+P` | Go to file |
+| `Ctrl+,` | Settings |
+| `Ctrl+Shift+X` | Extensions |
+| `Shift+Alt+F` | Format the document |
+| `Ctrl+Space` | Show suggestions |
+| `Alt+Z` | Word wrap |
+| `Ctrl+=`, `Ctrl+-`, `Ctrl+0` | Zoom in, out, reset |
 | `Ctrl+O` | Open a folder |
 | `Ctrl+B` | Show or hide the side panel |
 | `Ctrl+`` ` / `Ctrl+J` | Show or hide the terminal |
@@ -46,7 +64,38 @@ On Linux, building needs `libxkbcommon-dev libwayland-dev libgl1-mesa-dev` and t
 
 The app icon is drawn in `assets/icon/codix.svg`; `cargo run --manifest-path tools/make-icons/Cargo.toml` regenerates `codix.png` and `codix.ico` from it.
 
-Code map: `app.rs` (state, layout, menus, shortcuts, preferences), `workspace.rs` (the folder tree, lazy listing, file watcher), `sidebar.rs` (the side panel), `icons.rs` (file-type icons), `editor/` (`buffer.rs` text and editing commands, `history.rs` undo/redo, `view.rs` the editor widget, `tabs.rs` the tab bar), `terminal/` (`mod.rs` sessions and the shell, `view.rs` drawing and input, `keys.rs` key codes), `theme.rs` (Helix look), `titlebar.rs` (custom title bar), `welcome.rs` (screen without a folder), `i18n.rs` (French and English).
+Code map: `app.rs` (state, layout, menus, running commands, preferences), `commands.rs` (every command and its shortcuts), `settings.rs` (settings and their descriptions), `palette.rs` (command palette and go to file), `settings_page.rs` and `extensions_page.rs` (the two pages), `controls.rs` (switch, segmented choice, stepper, search field), `motion.rs` (animation tempos and curves), `workspace.rs` (the folder tree, lazy listing, file watcher, file index), `sidebar.rs` (the side panel), `icons.rs` (file-type icons), `languages.rs` (language of a file), `editor/` (`buffer.rs` text and editing commands, `history.rs` undo/redo, `wrap.rs` visual rows, `view.rs` the editor widget and suggestions, `tabs.rs` the tab bar), `extensions/` (`mod.rs` bundles and their manifest, `format.rs` formatting, `suggest.rs` completion), `terminal/` (`mod.rs` sessions and the shell, `view.rs` drawing and input, `keys.rs` key codes), `theme.rs` (Helix look), `titlebar.rs` (custom title bar and search box), `welcome.rs` (screen without a folder), `i18n.rs` (French and English).
+
+### Writing an extension
+
+A bundle is a folder with a `codix-extension.toml`; the built-in ones in `extensions/format/` and `extensions/suggest/` are complete, commented examples. In short:
+
+```toml
+id = "acme.go"              # lowercase letters, digits, . _ -
+name = "Go tools"
+name_fr = "Outils Go"       # optional
+version = "1.0.0"
+publisher = "Acme"
+icon = "rabbit"             # a Lucide icon name
+description = "…"
+
+[[formatters]]              # source on stdin, result on stdout; first one installed wins
+languages = ["go"]
+command = "gofmt"
+args = []                   # "{file}" is replaced by the file's path
+
+[[completions]]
+languages = ["go"]
+keywords = ["func", "package", "import"]
+builtins = ["fmt", "Println"]
+
+[[completions.snippets]]
+prefix = "func"
+description = "Function"
+body = "func ${1:name}(${2}) {\n\t$0\n}"
+```
+
+Zip the folder and rename it `.codixext` to share it. Language ids are those of `src/languages.rs`.
 
 ## Design
 

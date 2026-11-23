@@ -38,13 +38,13 @@ pub fn show(editor: &Editor, ui: &mut Ui) -> Option<TabAction> {
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing = vec2(2.0, 0.0);
-                for (i, doc) in editor.docs.iter().enumerate() {
+                for (i, tab) in editor.tabs.iter().enumerate() {
                     // Animation state follows the file, not its position in the bar.
-                    let key = Id::unique(("codix-tab", &doc.path));
+                    let key = Id::unique(("codix-tab", tab.serial()));
                     let active = i == editor.active;
                     let name_font = FontId::new(13.0, theme::medium());
                     let galley = ui.painter().layout_no_wrap(
-                        doc.name.clone(),
+                        tab.title().to_owned(),
                         name_font,
                         Color32::PLACEHOLDER,
                     );
@@ -60,10 +60,9 @@ pub fn show(editor: &Editor, ui: &mut Ui) -> Option<TabAction> {
                     let hot = resp.hovered() || close.hovered();
 
                     // Entrance: first seen now, then rises and fades in.
-                    // Keyed by the opening, so a file closed and reopened rises again.
-                    let born = ctx.data_mut(|d| {
-                        *d.get_temp_mut_or_insert_with(key.with(("born", doc.serial)), || now)
-                    });
+                    // Keyed by the opening (serial), so a reopened file rises again.
+                    let born =
+                        ctx.data_mut(|d| *d.get_temp_mut_or_insert_with(key.with("born"), || now));
                     let enter = motion::entering(&ctx, born, 0.0, motion::PANEL);
                     let mut p = ui.painter().clone();
                     p.multiply_opacity(enter);
@@ -99,9 +98,9 @@ pub fn show(editor: &Editor, ui: &mut Ui) -> Option<TabAction> {
                     p.text(
                         pos2(rect.left() + PAD + ICON / 2.0, rect.center().y),
                         Align2::CENTER_CENTER,
-                        doc.icon.glyph(false).unicode(),
+                        tab.icon().glyph(false).unicode(),
                         FontId::new(ICON, theme::icons()),
-                        doc.icon.color(),
+                        tab.icon().color(),
                     );
                     let name_color = c.muted.lerp_to_gamma(c.text, on.max(hover));
                     let name_pos = pos2(
@@ -111,7 +110,7 @@ pub fn show(editor: &Editor, ui: &mut Ui) -> Option<TabAction> {
                     p.galley(name_pos, galley, name_color);
 
                     // Unsaved dot ⇄ close button.
-                    let dirty = doc.is_dirty();
+                    let dirty = tab.is_dirty();
                     let dot = motion::fade(&ctx, key.with("dot"), dirty && !hot, motion::FAST);
                     let cross = motion::fade(
                         &ctx,

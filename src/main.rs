@@ -1,10 +1,18 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")] // no console window on Windows release builds
 
 mod app;
+mod commands;
+mod controls;
 mod editor;
+mod extensions;
+mod extensions_page;
 mod i18n;
 mod icons;
+mod languages;
 mod motion;
+mod palette;
+mod settings;
+mod settings_page;
 mod sidebar;
 mod terminal;
 mod theme;

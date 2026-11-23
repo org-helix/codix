@@ -96,6 +96,10 @@ pub struct Workspace {
     last_change: Option<Instant>,
     /// The root itself could not be read.
     pub error: Option<String>,
+    /// Every file of the folder (relative paths), for "Go to file".
+    index: Option<std::sync::Arc<Vec<PathBuf>>>,
+    indexing: Option<Receiver<Vec<PathBuf>>>,
+    index_stale: bool,
 }
 
 impl Workspace {
@@ -153,6 +157,9 @@ impl Workspace {
             changes,
             stale: BTreeSet::new(),
             last_change: None,
+            index: None,
+            indexing: None,
+            index_stale: false,
             error: None,
         };
         ws.request(PathBuf::new());
@@ -187,6 +194,17 @@ impl Workspace {
         }
         let mut changed = false;
         while let Ok(path) = self.changes.try_recv() {
+            // A change may add or remove a file: "Go to file" lists them again, unless it
+            // happened in a folder it skips (builds write to `target` all the time).
+            let skipped = path.strip_prefix(&self.root).is_ok_and(|rel| {
+                rel.components().any(|c| {
+                    let name = c.as_os_str().to_string_lossy();
+                    HIDDEN.contains(&name.as_ref()) || icons::is_generated_folder(&name)
+                })
+            });
+            if !skipped {
+                self.index_stale = true;
+            }
             let Some(parent) = path.parent() else {
                 continue;
             };
@@ -331,6 +349,29 @@ impl Workspace {
         }
     }
 
+    /// Every file of the folder, for "Go to file". Listed on a worker thread the first
+    /// time and after changes on disk; `None` until the first list is ready.
+    pub fn file_index(&mut self, ctx: &egui::Context) -> Option<std::sync::Arc<Vec<PathBuf>>> {
+        if let Some(rx) = &self.indexing
+            && let Ok(files) = rx.try_recv()
+        {
+            self.index = Some(std::sync::Arc::new(files));
+            self.indexing = None;
+        }
+        if self.indexing.is_none() && (self.index.is_none() || self.index_stale) {
+            self.index_stale = false;
+            let (tx, rx) = mpsc::channel();
+            let root = self.root.clone();
+            let wake = ctx.clone();
+            std::thread::spawn(move || {
+                let _ = tx.send(index_files(&root));
+                wake.request_repaint();
+            });
+            self.indexing = Some(rx);
+        }
+        self.index.clone()
+    }
+
     /// Expand every folder on the way to `rel` (to show a file opened from elsewhere).
     pub fn reveal(&mut self, rel: &Path) {
         let mut path = PathBuf::new();
@@ -381,6 +422,39 @@ fn flatten(entries: &[Entry], rel: &Path, depth: u16, out: &mut Vec<Row>) {
 }
 
 /// Entries of one folder: folders first, then files, each in natural order.
+/// Files listed for "Go to file": at most this many.
+pub const MAX_INDEXED: usize = 200_000;
+
+/// Every file under `root` (relative paths), skipping hidden VCS folders and generated
+/// folders (`target`, `node_modules`…), breadth first.
+pub fn index_files(root: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut queue = std::collections::VecDeque::from([PathBuf::new()]);
+    while let Some(rel) = queue.pop_front() {
+        let Ok(entries) = fs::read_dir(root.join(&rel)) else {
+            continue;
+        };
+        for item in entries.flatten() {
+            let name = item.file_name().to_string_lossy().into_owned();
+            if HIDDEN.contains(&name.as_str()) || icons::is_generated_folder(&name) {
+                continue;
+            }
+            let path = rel.join(&name);
+            match item.file_type() {
+                Ok(t) if t.is_dir() => queue.push_back(path),
+                Ok(_) => {
+                    out.push(path);
+                    if out.len() >= MAX_INDEXED {
+                        return out;
+                    }
+                }
+                Err(_) => {}
+            }
+        }
+    }
+    out
+}
+
 pub fn list_dir(path: &Path) -> io::Result<Vec<Entry>> {
     let mut out = Vec::new();
     for item in fs::read_dir(path)? {

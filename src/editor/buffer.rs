@@ -16,6 +16,16 @@ static NEXT_SERIAL: AtomicU64 = AtomicU64::new(1);
 /// Larger files are not opened.
 pub const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
 
+/// The suggestion list under the cursor.
+pub struct Suggest {
+    /// Where the typed prefix starts.
+    pub start: usize,
+    pub items: Vec<crate::extensions::suggest::Item>,
+    pub selected: usize,
+    /// Opened with Ctrl+Space: stays open on an empty prefix.
+    pub explicit: bool,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Indent {
     Spaces(usize),
@@ -28,12 +38,12 @@ pub struct Document {
     pub icon: FileIcon,
     pub rope: Rope,
     pub sel: Selection,
-    /// Column kept while moving up and down through shorter lines.
-    preferred_col: Option<usize>,
     pub history: History,
     crlf: bool,
     bom: bool,
     pub indent: Indent,
+    /// The indentation comes from the file (otherwise from the Tab size setting).
+    pub indent_detected: bool,
     /// Why the file cannot be edited (binary, not UTF-8), if so.
     pub read_only: Option<&'static str>,
     /// The file is not shown at all (binary).
@@ -46,6 +56,14 @@ pub struct Document {
     pub version: u64,
     /// Unique per opened document (animation state of its tab).
     pub serial: u64,
+    /// Language id (`"rust"`…), for extensions.
+    pub language: Option<&'static str>,
+    /// Visual rows (wrapping), cached by the view.
+    pub rows: super::wrap::Rows,
+    /// Open suggestion list, if any.
+    pub suggest: Option<Suggest>,
+    /// Words of the file for suggestions, with the version they were read at.
+    pub words: (u64, Vec<String>),
 }
 
 impl Document {
@@ -67,6 +85,7 @@ impl Document {
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
         doc.icon = icons::for_file(&doc.name);
+        doc.language = crate::languages::of_path(path);
         Ok(doc)
     }
 
@@ -103,24 +122,28 @@ impl Document {
             text = text.replace("\r\n", "\n");
         }
         let longest_line = text.lines().map(|l| l.chars().count()).max().unwrap_or(0);
-        let indent = detect_indent(&text);
+        let detected = detect_indent(&text);
         Self {
             path: PathBuf::new(),
             name: String::new(),
             icon: icons::for_file(""),
             rope: Rope::from_str(&text),
             sel: Selection::default(),
-            preferred_col: None,
             history: History::default(),
             crlf,
             bom,
-            indent,
+            indent: detected.unwrap_or(Indent::Spaces(4)),
+            indent_detected: detected.is_some(),
             read_only,
             hidden,
             longest_line,
             reveal_cursor: false,
             version: 0,
             serial: NEXT_SERIAL.fetch_add(1, Ordering::Relaxed),
+            language: None,
+            rows: Default::default(),
+            suggest: None,
+            words: (u64::MAX, Vec::new()),
         }
     }
 
@@ -199,7 +222,6 @@ impl Document {
         self.rope.insert(start, text);
         let head = start + text.chars().count();
         self.sel = Selection::caret(head);
-        self.preferred_col = None;
         self.reveal_cursor = true;
         let line = self.rope.char_to_line(head);
         self.longest_line = self.longest_line.max(self.line_len(line));
@@ -348,6 +370,71 @@ impl Document {
         self.replace(head, to, "", EditKind::Deleting);
     }
 
+    /// Replace the whole text (a formatter's result) as one undoable edit, keeping the
+    /// cursor on the same line and column. Nothing happens if the text is the same.
+    pub fn replace_all(&mut self, text: &str) {
+        if self.rope == text {
+            return;
+        }
+        let (line, col) = self.line_col(self.sel.head);
+        self.longest_line = text.lines().map(|l| l.chars().count()).max().unwrap_or(0);
+        self.replace(0, self.rope.len_chars(), text, EditKind::Other);
+        let pos = self.pos(line, col);
+        self.sel = Selection::caret(pos);
+    }
+
+    /// Accept a suggestion: replace the typed prefix (from `start` to the cursor) with a
+    /// completion (a word or a snippet body) and select its first placeholder.
+    pub fn complete(&mut self, start: usize, body: &str) {
+        let start = start.min(self.sel.head);
+        let (line, _) = self.line_col(start);
+        let indent: String = self
+            .rope
+            .line(line)
+            .chars()
+            .take_while(|c| *c == ' ' || *c == '\t')
+            .collect();
+        let unit = match self.indent {
+            Indent::Tab => "\t".to_owned(),
+            Indent::Spaces(n) => " ".repeat(n),
+        };
+        let (text, select) = crate::extensions::suggest::expand(body, &indent, &unit);
+        self.replace(start, self.sel.head, &text, EditKind::Other);
+        self.sel = Selection {
+            anchor: start + select.start,
+            head: start + select.end,
+        };
+    }
+
+    /// Start of the identifier ending at the cursor.
+    pub fn word_start(&self, pos: usize) -> usize {
+        let mut i = pos;
+        while i > 0 && crate::extensions::suggest::is_word_char(self.rope.char(i - 1)) {
+            i -= 1;
+        }
+        i
+    }
+
+    /// Words of the file for suggestions (re-read when the text changed), from a window
+    /// around the cursor in very large files.
+    pub fn words(&mut self) -> &[String] {
+        if self.words.0 != self.version {
+            const WINDOW: usize = 200_000;
+            let len = self.rope.len_chars();
+            let (from, to) = if len <= 2 * WINDOW {
+                (0, len)
+            } else {
+                let at = self.sel.head;
+                (at.saturating_sub(WINDOW), (at + WINDOW).min(len))
+            };
+            self.words = (
+                self.version,
+                crate::extensions::suggest::words(self.rope.slice(from..to).chars(), 5000),
+            );
+        }
+        &self.words.1
+    }
+
     pub fn delete_selection(&mut self) {
         self.replace(self.sel.start(), self.sel.end(), "", EditKind::Other);
     }
@@ -371,7 +458,6 @@ impl Document {
             anchor: sel.anchor.min(len),
             head: sel.head.min(len),
         };
-        self.preferred_col = None;
         self.reveal_cursor = true;
     }
 
@@ -398,7 +484,6 @@ impl Document {
         } else {
             head.saturating_sub(1)
         };
-        self.preferred_col = None;
         self.move_to(to, extend);
     }
 
@@ -412,23 +497,7 @@ impl Document {
         } else {
             head + 1
         };
-        self.preferred_col = None;
         self.move_to(to, extend);
-    }
-
-    /// Move up (negative) or down by `lines`, keeping the column.
-    pub fn vertical(&mut self, lines: isize, extend: bool) {
-        let (line, col) = self.line_col(self.sel.head);
-        let col = *self.preferred_col.get_or_insert(col);
-        let target = line as isize + lines;
-        let pos = if target < 0 {
-            0
-        } else if target as usize >= self.line_count() {
-            self.rope.len_chars()
-        } else {
-            self.pos(target as usize, col)
-        };
-        self.move_to(pos, extend);
     }
 
     /// Home: first non-blank character of the line, then column 0.
@@ -443,13 +512,11 @@ impl Document {
             .count()
             .min(self.line_len(line));
         let to = if col == indent { 0 } else { indent };
-        self.preferred_col = None;
         self.move_to(start + to, extend);
     }
 
     pub fn end(&mut self, extend: bool) {
         let (line, _) = self.line_col(self.sel.head);
-        self.preferred_col = None;
         self.move_to(self.pos(line, usize::MAX), extend);
     }
 
@@ -555,9 +622,9 @@ fn char_class(c: char) -> Class {
     }
 }
 
-/// Tabs if more lines start with a tab than with spaces; otherwise 4 spaces
-/// (2 when the indented lines mostly use 2).
-fn detect_indent(text: &str) -> Indent {
+/// The file's own indentation: tabs if more lines start with a tab than with spaces,
+/// otherwise 2 or 4 spaces. `None` when no line is indented.
+fn detect_indent(text: &str) -> Option<Indent> {
     let (mut tabs, mut spaces, mut twos) = (0, 0, 0);
     for line in text.lines().take(2000) {
         if line.starts_with('\t') {
@@ -570,12 +637,14 @@ fn detect_indent(text: &str) -> Indent {
             }
         }
     }
-    if tabs > spaces {
-        Indent::Tab
-    } else if spaces > 0 && twos * 2 > spaces {
-        Indent::Spaces(2)
+    if tabs == 0 && spaces == 0 {
+        None
+    } else if tabs > spaces {
+        Some(Indent::Tab)
+    } else if twos * 2 > spaces {
+        Some(Indent::Spaces(2))
     } else {
-        Indent::Spaces(4)
+        Some(Indent::Spaces(4))
     }
 }
 
@@ -651,16 +720,6 @@ mod tests {
     }
 
     #[test]
-    fn vertical_moves_keep_the_column() {
-        let mut d = doc("long line\nab\nanother line");
-        d.move_to(7, false);
-        d.vertical(1, false);
-        assert_eq!(d.line_col(d.sel.head), (1, 2));
-        d.vertical(1, false);
-        assert_eq!(d.line_col(d.sel.head), (2, 7));
-    }
-
-    #[test]
     fn home_toggles_between_indent_and_column_zero() {
         let mut d = doc("    code");
         d.end(false);
@@ -672,8 +731,31 @@ mod tests {
 
     #[test]
     fn detects_indentation() {
-        assert_eq!(detect_indent("a\n\tb\n\tc"), Indent::Tab);
-        assert_eq!(detect_indent("a\n  b\n  c\n    d"), Indent::Spaces(2));
-        assert_eq!(detect_indent("a\n    b"), Indent::Spaces(4));
+        assert_eq!(detect_indent("a\n\tb\n\tc"), Some(Indent::Tab));
+        assert_eq!(detect_indent("a\n  b\n  c\n    d"), Some(Indent::Spaces(2)));
+        assert_eq!(detect_indent("a\n    b"), Some(Indent::Spaces(4)));
+        assert_eq!(detect_indent("a\nb"), None);
+    }
+
+    #[test]
+    fn replacing_everything_is_one_undo_step_and_keeps_the_cursor_line() {
+        let mut d = doc("fn main(){\nlet x=1;\n}\n");
+        d.move_to(d.pos(1, 3), false);
+        d.replace_all("fn main() {\n    let x = 1;\n}\n");
+        assert_eq!(d.line_col(d.sel.head), (1, 3));
+        d.undo();
+        assert_eq!(d.rope.to_string(), "fn main(){\nlet x=1;\n}\n");
+        // Same text: nothing recorded.
+        d.replace_all("fn main(){\nlet x=1;\n}\n");
+        assert!(!d.is_dirty());
+    }
+
+    #[test]
+    fn completion_replaces_the_typed_prefix_and_selects_the_placeholder() {
+        let mut d = doc("    pri");
+        d.end(false);
+        d.complete(4, "print(${1:value})");
+        assert_eq!(d.rope.to_string(), "    print(value)");
+        assert_eq!(d.selected_text(), "value");
     }
 }

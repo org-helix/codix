@@ -1,0 +1,62 @@
+# Built-in codix extension: format any language.
+#
+# A codix extension is a folder (or a .codixext zip of that folder) holding this file.
+# Formatters read the file on stdin and write the formatted text on stdout; "{file}" in
+# the arguments is replaced by the file's path. For each language the first formatter
+# found on the PATH is used. With `fallback_formatter`, files that have none get a
+# whitespace clean-up (trailing spaces, a single final line break).
+
+id = "codix.format"
+name = "Formatting"
+name_fr = "Formatage"
+version = "1.0.0"
+publisher = "Helix"
+icon = "wand-sparkles"
+description = "Formats the current file with the usual formatter of its language (rustfmt, Prettier, Black, clang-format, gofmt…), and cleans up whitespace for every other file."
+description_fr = "Formate le fichier avec l'outil habituel de son langage (rustfmt, Prettier, Black, clang-format, gofmt…) et nettoie les espaces de tous les autres fichiers."
+fallback_formatter = true
+
+[[formatters]]
+languages = ["rust"]
+command = "rustfmt"
+args = ["--emit", "stdout", "--edition", "2024", "--quiet"]
+
+[[formatters]]
+languages = ["python"]
+command = "ruff"
+args = ["format", "--stdin-filename", "{file}", "-"]
+
+[[formatters]]
+languages = ["python"]
+command = "black"
+args = ["--quiet", "-"]
+
+[[formatters]]
+languages = ["javascript", "typescript", "json", "css", "scss", "html", "markdown", "yaml", "vue", "svelte"]
+command = "prettier"
+args = ["--stdin-filepath", "{file}"]
+
+[[formatters]]
+languages = ["c", "cpp", "java", "csharp"]
+command = "clang-format"
+args = ["--assume-filename={file}"]
+
+[[formatters]]
+languages = ["go"]
+command = "gofmt"
+args = []
+
+[[formatters]]
+languages = ["toml"]
+command = "taplo"
+args = ["format", "-"]
+
+[[formatters]]
+languages = ["shell"]
+command = "shfmt"
+args = []
+
+[[formatters]]
+languages = ["lua"]
+command = "stylua"
+args = ["-"]

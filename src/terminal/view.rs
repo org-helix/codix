@@ -16,7 +16,10 @@ use eframe::egui::{
     Stroke, StrokeKind, Ui, pos2, vec2,
 };
 
-const CELL_HEIGHT: f32 = 18.0;
+/// Height of a terminal row for the current code size.
+fn cell_height() -> f32 {
+    (theme::code_size() * 1.4).round()
+}
 const PADDING: egui::Vec2 = egui::Vec2::new(12.0, 8.0);
 
 pub fn show(session: &mut Session, ui: &mut Ui, id: Id) {
@@ -27,9 +30,9 @@ pub fn show(session: &mut Session, ui: &mut Ui, id: Id) {
     let inner = rect.shrink2(PADDING);
     let size = GridSize {
         cols: ((inner.width() / cell_w).floor() as usize).max(2),
-        lines: ((inner.height() / CELL_HEIGHT).floor() as usize).max(1),
+        lines: ((inner.height() / cell_height()).floor() as usize).max(1),
     };
-    session.resize(size, (cell_w.round() as u16, CELL_HEIGHT as u16));
+    session.resize(size, (cell_w.round() as u16, cell_height() as u16));
 
     let focused = ui.memory(|m| m.has_focus(id));
     if focused {
@@ -56,7 +59,7 @@ pub fn show(session: &mut Session, ui: &mut Ui, id: Id) {
         let x = ((p.x - inner.left()) / cell_w).max(0.0);
         let col = (x.floor() as usize).min(size.cols - 1);
         let row =
-            (((p.y - inner.top()) / CELL_HEIGHT).floor().max(0.0) as usize).min(size.lines - 1);
+            (((p.y - inner.top()) / cell_height()).floor().max(0.0) as usize).min(size.lines - 1);
         let side = if x.fract() < 0.5 {
             Side::Left
         } else {
@@ -96,7 +99,7 @@ pub fn show(session: &mut Session, ui: &mut Ui, id: Id) {
     if resp.contains_pointer() {
         let dy = ui.input(|i| i.smooth_scroll_delta.y);
         if dy != 0.0 {
-            session.scroll_rest += dy / CELL_HEIGHT;
+            session.scroll_rest += dy / cell_height();
             let lines = session.scroll_rest.trunc() as i32;
             session.scroll_rest -= lines as f32;
             if lines != 0 {
@@ -198,9 +201,9 @@ fn paint(session: &Session, ui: &Ui, rect: Rect, inner: Rect, cell_w: f32, focus
         Rect::from_min_size(
             pos2(
                 inner.left() + col as f32 * cell_w,
-                inner.top() + row as f32 * CELL_HEIGHT,
+                inner.top() + row as f32 * cell_height(),
             ),
-            vec2(cell_w * width as f32, CELL_HEIGHT),
+            vec2(cell_w * width as f32, cell_height()),
         )
     };
 

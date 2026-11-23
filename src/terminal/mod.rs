@@ -69,8 +69,9 @@ pub struct Session {
 }
 
 impl Session {
-    pub fn spawn(cwd: &Path, ctx: &egui::Context, id: u64) -> Result<Self, String> {
-        let (program, args) = default_shell();
+    /// Start a shell in `cwd`: `shell` (program and arguments) or, if empty, the default.
+    pub fn spawn(cwd: &Path, ctx: &egui::Context, id: u64, shell: &str) -> Result<Self, String> {
+        let (program, args) = chosen_shell(shell);
         let mut options = tty::Options {
             shell: Some(tty::Shell::new(program.clone(), args)),
             working_directory: Some(cwd.to_path_buf()),
@@ -184,9 +185,9 @@ pub struct Terminals {
 }
 
 impl Terminals {
-    pub fn open(&mut self, cwd: &Path, ctx: &egui::Context) -> Result<(), String> {
+    pub fn open(&mut self, cwd: &Path, ctx: &egui::Context, shell: &str) -> Result<(), String> {
         self.next_id += 1;
-        let session = Session::spawn(cwd, ctx, self.next_id)?;
+        let session = Session::spawn(cwd, ctx, self.next_id, shell)?;
         self.sessions.push(session);
         self.active = self.sessions.len() - 1;
         self.visible = true;
@@ -218,6 +219,21 @@ impl Terminals {
             self.close(i);
         }
     }
+}
+
+/// The Terminal program setting: a program path (spaces allowed if it exists) or a
+/// program followed by arguments; empty for the default shell.
+fn chosen_shell(setting: &str) -> (String, Vec<String>) {
+    let setting = setting.trim();
+    if setting.is_empty() {
+        return default_shell();
+    }
+    if Path::new(setting).is_file() {
+        return (setting.to_owned(), Vec::new());
+    }
+    let mut parts = setting.split_whitespace().map(str::to_owned);
+    let program = parts.next().unwrap_or_default();
+    (program, parts.collect())
 }
 
 /// The shell to run: PowerShell 7 if installed, else Windows PowerShell; `$SHELL` elsewhere.
@@ -295,7 +311,7 @@ mod tests {
     fn starts_a_shell_in_the_given_folder() {
         let dir = std::env::temp_dir();
         let ctx = egui::Context::default();
-        let session = Session::spawn(&dir, &ctx, 1).expect("spawn the default shell");
+        let session = Session::spawn(&dir, &ctx, 1, "").expect("spawn the default shell");
         assert_eq!(session.cwd, dir);
         assert!(!session.exited);
     }
@@ -319,7 +335,7 @@ mod tests {
     fn typed_commands_reach_the_shell_and_output_reaches_the_grid() {
         let ctx = egui::Context::default();
         let mut session =
-            Session::spawn(&std::env::temp_dir(), &ctx, 2).expect("spawn the default shell");
+            Session::spawn(&std::env::temp_dir(), &ctx, 2, "").expect("spawn the default shell");
         session.resize(
             GridSize {
                 cols: 100,

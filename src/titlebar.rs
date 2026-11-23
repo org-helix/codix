@@ -11,9 +11,8 @@ use crate::app::App;
 use crate::i18n::tr;
 use crate::theme::{self, pal};
 use eframe::egui::{
-    self, Align, CornerRadius, CursorIcon, FontId, Id, Layout, Painter, Pos2, Rect,
-    ResizeDirection, RichText, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, ViewportCommand,
-    pos2, vec2,
+    self, Align, Align2, CornerRadius, CursorIcon, FontId, Id, Layout, Pos2, Rect, ResizeDirection,
+    RichText, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, ViewportCommand, pos2, vec2,
 };
 
 pub const HEIGHT: f32 = 44.0;
@@ -56,7 +55,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized));
     }
 
-    document_name(app, ui.painter(), bar);
+    search_box(app, ui, bar);
 
     let buttons_width = if MACOS { 0.0 } else { 3.0 * BUTTON_WIDTH };
     let left = Rect::from_min_max(bar.min, pos2(bar.right() - buttons_width, bar.bottom()));
@@ -108,22 +107,77 @@ pub fn show(app: &mut App, ui: &mut Ui) {
 }
 
 /// "main.rs — codix" centred in the bar, followed by a Red dot while the file is unsaved.
-fn document_name(app: &App, painter: &Painter, bar: Rect) {
+/// The search box in the middle of the bar (VS Code's command center): file and folder
+/// names, a Red dot when the file is unsaved. A click opens "Go to file"; typing `>`
+/// there switches to commands and settings.
+fn search_box(app: &mut App, ui: &mut Ui, bar: Rect) {
     let c = pal();
     let (name, dirty) = app.title();
-    if name.is_empty() {
-        return;
+    let width = 420.0_f32.min(bar.width() * 0.4);
+    let rect = Rect::from_center_size(bar.center(), vec2(width, 28.0));
+    let resp = ui
+        .interact(rect, Id::unique("codix-search-box"), Sense::click())
+        .on_hover_text(format!(
+            "{} ({})",
+            tr(
+                "Rechercher des fichiers, ou > pour les commandes",
+                "Search files, or > for commands"
+            ),
+            app.keymap.label(crate::commands::Command::QuickOpen)
+        ));
+    let hover = crate::motion::fade(
+        ui.ctx(),
+        resp.id.with("hover"),
+        resp.hovered(),
+        crate::motion::FAST,
+    );
+    let p = ui.painter();
+    p.rect_filled(
+        rect,
+        CornerRadius::same(8),
+        c.fill.lerp_to_gamma(c.fill_hover, hover),
+    );
+    if resp.has_focus() {
+        p.rect_stroke(
+            rect,
+            CornerRadius::same(8),
+            Stroke::new(2.0, c.ring),
+            StrokeKind::Outside,
+        );
     }
-    let galley = painter.layout_no_wrap(name, FontId::new(13.0, theme::medium()), c.muted);
+    p.text(
+        pos2(rect.left() + 16.0, rect.center().y),
+        Align2::CENTER_CENTER,
+        lucide_icons::Icon::Search.unicode(),
+        FontId::new(13.0, theme::icons()),
+        c.muted,
+    );
+    let label = if name.is_empty() {
+        "codix".to_owned()
+    } else {
+        name
+    };
+    let galley = p.layout_no_wrap(label, FontId::new(13.0, theme::medium()), c.muted);
     let size = galley.size();
-    let origin = bar.center() - size / 2.0;
-    painter.galley(origin, galley, c.muted);
+    let origin = pos2(
+        rect.center().x - size.x / 2.0,
+        rect.center().y - size.y / 2.0,
+    );
+    p.with_clip_rect(rect.shrink2(vec2(28.0, 0.0)))
+        .galley(origin, galley, c.muted);
     if dirty {
-        painter.circle_filled(
-            pos2(origin.x + size.x + 10.0, bar.center().y),
+        p.circle_filled(
+            pos2(origin.x + size.x + 10.0, rect.center().y),
             3.5,
             c.accent,
         );
+    }
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    if resp.clicked() {
+        let ctx = ui.ctx().clone();
+        app.palette.open_with(&ctx, "");
     }
 }
 

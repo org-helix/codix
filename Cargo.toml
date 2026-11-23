@@ -16,6 +16,9 @@ notify = "9"
 alacritty_terminal = "0.26"
 # Lucide icon font (ISC / MIT): file-type glyphs, drawn as text in one colour.
 lucide-icons = "1.77"
+# Extension manifests (codix-extension.toml) and bundles (.codixext = zip).
+toml = "1.2"
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 # Icon and version information in codix.exe.
 [target.'cfg(windows)'.build-dependencies]

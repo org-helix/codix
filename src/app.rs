@@ -1,23 +1,35 @@
-//! Application state, window layout, menus, shortcuts and saved preferences.
+//! Application state, window layout, commands, menus and saved preferences.
 //!
-//! Layout (as in VS Code): title bar on top; the side panel, full height, on the left or
-//! the right; the terminal panel under the editor; the tabs and the editor in the middle.
+//! Layout (as in VS Code): title bar on top (with the search box that opens the command
+//! palette); the side panel, full height, on the left or the right; the terminal panel
+//! under the editor; the tabs (files, Settings, Extensions) in the middle.
+//!
+//! Every action is a [`Command`]: the menus, the palette and the keyboard shortcuts
+//! (rebindable on the Settings page) all run them through [`App::run`].
 
+use crate::commands::{self, Command, Keymap};
 use crate::editor::tabs::{self, TabAction};
-use crate::editor::{Editor, view};
+use crate::editor::{Editor, Page, Tab, view};
+use crate::extensions::{Extensions, format};
+use crate::extensions_page::ExtensionsPage;
 use crate::i18n::{self, Lang, tr};
+use crate::palette::{self, Palette};
+use crate::settings::{self, Settings};
+use crate::settings_page::SettingsPage;
 use crate::sidebar::{self, Action, Side, Sidebar};
 use crate::terminal::{self, Terminals};
 use crate::workspace::Workspace;
-use crate::{motion, tf, theme, titlebar, welcome};
+use crate::{extensions_page, motion, settings_page, tf, theme, titlebar, welcome};
 use eframe::egui::{
-    self, Align, Align2, CentralPanel, CornerRadius, Event, Frame, Id, Key, KeyboardShortcut,
-    Layout, Margin, Modifiers, Panel, Rect, RichText, Ui, UiBuilder, ViewportCommand, pos2, vec2,
+    self, Align, Align2, CentralPanel, CornerRadius, Frame, Id, Key, Layout, Margin, Panel, Rect,
+    RichText, Ui, UiBuilder, ViewportCommand, pos2, vec2,
 };
 use lucide_icons::Icon;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::Receiver;
 
 const PREFS_KEY: &str = "codix-prefs";
+const SETTINGS_KEY: &str = "codix-settings";
 const MAX_RECENT: usize = 8;
 const TERMINAL_BAR: f32 = 36.0;
 const TAB_BAR: f32 = tabs::HEIGHT + 6.0;
@@ -38,17 +50,37 @@ struct Toast {
     at: f64,
 }
 
+type FormatResult = Result<Option<(String, format::By)>, String>;
+
+/// Formatting running on a worker thread.
+struct FormatJob {
+    /// Document (its serial) and the text version that was sent.
+    serial: u64,
+    version: u64,
+    save_after: bool,
+    rx: Receiver<FormatResult>,
+}
+
 pub struct App {
     pub workspace: Option<Workspace>,
     pub editor: Editor,
     pub terminals: Terminals,
     pub sidebar: Sidebar,
     pub dark: bool,
-    /// Animations chosen in View; `None` follows the system setting.
-    animations: Option<bool>,
+    pub settings: Settings,
+    /// Settings in effect (to apply changes once, when they happen).
+    applied: Option<Settings>,
+    pub keymap: Keymap,
+    pub extensions: Extensions,
+    pub palette: Palette,
+    pub settings_page: SettingsPage,
+    pub ext_page: ExtensionsPage,
     pub recent: Vec<PathBuf>,
     toast: Option<Toast>,
     pending: Option<Pending>,
+    formats: Vec<FormatJob>,
+    /// Ctrl+Space: open the suggestions on the next editor frame.
+    suggest_now: bool,
     allow_close: bool,
     last_title: String,
     /// Give the keyboard focus to this widget on the next frame.
@@ -66,40 +98,57 @@ pub fn terminal_id(session: u64) -> Id {
 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, open: Option<PathBuf>) -> Self {
+        let ctx = &cc.egui_ctx;
         let stored: Option<Prefs> = cc.storage.and_then(|s| eframe::get_value(s, PREFS_KEY));
         let first_launch = stored.is_none();
         let mut prefs = stored.unwrap_or_default();
         if first_launch {
             prefs.lang = i18n::system_lang();
         }
+        let mut settings: Settings = cc
+            .storage
+            .and_then(|s| eframe::get_value(s, SETTINGS_KEY))
+            .unwrap_or_else(|| Settings {
+                // The animation choice used to live with the preferences.
+                animations: prefs.animations,
+                ..Settings::default()
+            });
+        settings.sanitize();
         i18n::set_lang(prefs.lang);
-        motion::set_enabled(
-            &cc.egui_ctx,
-            prefs
-                .animations
-                .unwrap_or_else(motion::system_allows_motion),
-        );
-        theme::install(&cc.egui_ctx, prefs.dark);
+        // codix zooms through its own shortcuts and setting.
+        ctx.options_mut(|o| o.zoom_with_keyboard = false);
+        theme::install(ctx, prefs.dark);
+        let extensions = Extensions::load(&settings);
         let mut app = Self {
             workspace: None,
             editor: Editor::default(),
             terminals: Terminals::default(),
             sidebar: Sidebar::new(prefs.side, prefs.sidebar_visible),
             dark: prefs.dark,
-            animations: prefs.animations,
+            keymap: Keymap::new(&settings.keybindings),
+            applied: None,
+            extensions,
+            settings,
+            palette: Palette::default(),
+            settings_page: SettingsPage::default(),
+            ext_page: ExtensionsPage::default(),
             recent: prefs.recent.into_iter().filter(|p| p.is_dir()).collect(),
             toast: None,
             pending: None,
+            formats: Vec::new(),
+            suggest_now: false,
             allow_close: false,
             last_title: String::new(),
             focus_next: None,
             now: 0.0,
         };
-        let ctx = &cc.egui_ctx;
+        app.apply_settings(ctx);
         match open {
             Some(path) => app.open_path(path, ctx),
             None => {
-                if let Some(last) = prefs.last_folder.filter(|p| p.is_dir()) {
+                if app.settings.restore_folder
+                    && let Some(last) = prefs.last_folder.filter(|p| p.is_dir())
+                {
                     app.set_workspace(last, ctx);
                 }
             }
@@ -107,22 +156,44 @@ impl App {
         app
     }
 
+    /// Put the settings into effect when they changed (Settings page, palette, menus).
+    fn apply_settings(&mut self, ctx: &egui::Context) {
+        if self.applied.as_ref() == Some(&self.settings) {
+            return;
+        }
+        self.settings.sanitize();
+        theme::set_code_size(self.settings.font_size);
+        motion::set_enabled(
+            ctx,
+            self.settings
+                .animations
+                .unwrap_or_else(motion::system_allows_motion),
+        );
+        theme::apply(ctx, self.dark);
+        if ctx.zoom_factor() != self.settings.zoom {
+            ctx.set_zoom_factor(self.settings.zoom);
+        }
+        self.keymap = Keymap::new(&self.settings.keybindings);
+        self.extensions.apply(&self.settings);
+        self.applied = Some(self.settings.clone());
+    }
+
     // ── State helpers ──────────────────────────────────────────────────────
 
     /// Text centred in the title bar, and whether the active file is unsaved.
     pub fn title(&self) -> (String, bool) {
-        let file = self.editor.active();
-        let dirty = file.is_some_and(|d| d.is_dirty());
-        let text = match (file, &self.workspace) {
-            (Some(doc), Some(ws)) => format!("{} — {}", doc.name, ws.name),
-            (Some(doc), None) => doc.name.clone(),
+        let tab = self.editor.active();
+        let dirty = tab.is_some_and(Tab::is_dirty);
+        let text = match (tab, &self.workspace) {
+            (Some(t), Some(ws)) => format!("{} — {}", t.title(), ws.name),
+            (Some(t), None) => t.title().to_owned(),
             (None, Some(ws)) => ws.name.clone(),
             (None, None) => String::new(),
         };
         (text, dirty)
     }
 
-    fn notify(&mut self, text: impl Into<String>, error: bool) {
+    pub fn notify(&mut self, text: impl Into<String>, error: bool) {
         self.toast = Some(Toast {
             text: text.into(),
             error,
@@ -137,6 +208,12 @@ impl App {
     pub fn set_dark(&mut self, ctx: &egui::Context, dark: bool) {
         self.dark = dark;
         theme::apply(ctx, dark);
+    }
+
+    fn focus_active(&mut self) {
+        if let Some(doc) = self.editor.active_doc() {
+            self.focus_next = Some(editor_id(&doc.path));
+        }
     }
 
     pub fn open_folder_dialog(&mut self, ctx: &egui::Context) {
@@ -156,7 +233,7 @@ impl App {
     /// Run an action now, or ask first when it would lose unsaved changes.
     fn request(&mut self, action: Pending, ctx: &egui::Context) {
         let dirty = match &action {
-            Pending::CloseTab(i) => self.editor.docs.get(*i).is_some_and(|d| d.is_dirty()),
+            Pending::CloseTab(i) => self.editor.tabs.get(*i).is_some_and(Tab::is_dirty),
             _ => self.editor.dirty_count() > 0,
         };
         if dirty {
@@ -170,9 +247,7 @@ impl App {
         match action {
             Pending::CloseTab(i) => {
                 self.editor.close(i);
-                if let Some(doc) = self.editor.active() {
-                    self.focus_next = Some(editor_id(&doc.path));
-                }
+                self.focus_active();
             }
             Pending::OpenFolder(path) => self.set_workspace(path, ctx),
             Pending::CloseFolder => {
@@ -197,10 +272,16 @@ impl App {
     }
 
     /// A path from the command line or dropped on the window: a folder becomes the
-    /// workspace; a file opens in a tab (with its folder as the workspace if none is open).
+    /// workspace; a file opens in a tab (with its folder as the workspace if none is
+    /// open); a `.codixext` bundle is imported.
     pub fn open_path(&mut self, path: PathBuf, ctx: &egui::Context) {
         let path = std::path::absolute(&path).unwrap_or(path);
-        if path.is_dir() {
+        if path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("codixext"))
+        {
+            self.import_extension(&path);
+        } else if path.is_dir() {
             self.request(Pending::OpenFolder(path), ctx);
         } else if path.is_file() {
             if self.workspace.is_none()
@@ -242,44 +323,131 @@ impl App {
         }
     }
 
-    fn save_active(&mut self) {
-        if let Some(i) = self
-            .editor
-            .docs
-            .get(self.editor.active)
-            .map(|_| self.editor.active)
-        {
-            self.save_docs(&[i]);
+    /// Save the active file, formatting it first when "Format on save" is on.
+    fn save_active(&mut self, ctx: &egui::Context) {
+        let Some(doc) = self.editor.active_doc() else {
+            return;
+        };
+        let serial = doc.serial;
+        if self.settings.format_on_save && self.extensions.can_format() {
+            self.start_format(ctx, serial, true, false);
+        } else {
+            self.save_serials(&[serial]);
         }
     }
 
-    /// Save some documents; false (with a message) if one could not be written.
-    fn save_docs(&mut self, which: &[usize]) -> bool {
-        for &i in which {
-            let Some(doc) = self.editor.docs.get_mut(i) else {
-                continue;
-            };
+    /// Save documents (by serial); false (with a message) if one could not be written.
+    fn save_serials(&mut self, serials: &[u64]) -> bool {
+        for doc in self
+            .editor
+            .docs_mut()
+            .filter(|d| serials.contains(&d.serial))
+        {
             if let Err(err) = doc.save() {
                 let name = doc.name.clone();
-                self.notify(
-                    tf!(
+                self.toast = Some(Toast {
+                    text: tf!(
                         "Impossible d'enregistrer {name} : {err}",
                         "Cannot save {name}: {err}"
                     ),
-                    true,
-                );
+                    error: true,
+                    at: self.now,
+                });
                 return false;
             }
         }
         true
     }
 
+    // ── Formatting ─────────────────────────────────────────────────────────
+
+    /// Format a document on a worker thread. `loud`: say when nothing can format it.
+    fn start_format(&mut self, ctx: &egui::Context, serial: u64, save_after: bool, loud: bool) {
+        let Some(doc) = self.editor.docs().find(|d| d.serial == serial) else {
+            return;
+        };
+        if doc.read_only.is_some() {
+            return;
+        }
+        let language = doc.language.unwrap_or("text");
+        let formatters = self.extensions.formatters(language);
+        let fallback = self.extensions.has_fallback_formatter();
+        if formatters.is_empty() && !fallback {
+            if save_after {
+                self.save_serials(&[serial]);
+            }
+            if loud {
+                self.notify(
+                    tr(
+                        "Aucun formateur : activez l'extension Formatage (Ctrl+Maj+X).",
+                        "No formatter: turn on the Formatting extension (Ctrl+Shift+X).",
+                    ),
+                    false,
+                );
+            }
+            return;
+        }
+        let text = doc.rope.to_string();
+        let path = doc.path.clone();
+        let version = doc.version;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let wake = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(format::format(&text, &path, &formatters, fallback));
+            wake.request_repaint();
+        });
+        self.formats.push(FormatJob {
+            serial,
+            version,
+            save_after,
+            rx,
+        });
+    }
+
+    /// Apply finished formatting (unless the file changed meanwhile).
+    fn poll_formats(&mut self) {
+        let mut done = Vec::new();
+        self.formats.retain(|job| match job.rx.try_recv() {
+            Ok(result) => {
+                done.push((job.serial, job.version, job.save_after, result));
+                false
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => true,
+            Err(_) => false,
+        });
+        for (serial, version, save_after, result) in done {
+            let Some(doc) = self.editor.docs_mut().find(|d| d.serial == serial) else {
+                continue;
+            };
+            match result {
+                Ok(Some((text, _by))) if doc.version == version => doc.replace_all(&text),
+                Ok(_) => {}
+                Err(err) => {
+                    let name = doc.name.clone();
+                    self.notify(
+                        tf!(
+                            "Formatage de {name} impossible : {err}",
+                            "Cannot format {name}: {err}"
+                        ),
+                        true,
+                    );
+                }
+            }
+            if save_after {
+                self.save_serials(&[serial]);
+            }
+        }
+    }
+
+    // ── Terminal and side panel ────────────────────────────────────────────
+
     pub fn open_terminal(&mut self, cwd: Option<PathBuf>, ctx: &egui::Context) {
         let cwd = cwd
             .or_else(|| self.workspace.as_ref().map(|w| w.root.clone()))
             .or_else(std::env::home_dir)
             .unwrap_or_else(|| PathBuf::from("."));
-        match self.terminals.open(&cwd, ctx) {
+        let shell = self.settings.shell.clone();
+        match self.terminals.open(&cwd, ctx, &shell) {
             Ok(()) => {
                 if let Some(s) = self.terminals.active_mut() {
                     self.focus_next = Some(terminal_id(s.id));
@@ -305,8 +473,8 @@ impl App {
             if let Some(s) = self.terminals.active_mut() {
                 self.focus_next = Some(terminal_id(s.id));
             }
-        } else if let Some(doc) = self.editor.active() {
-            self.focus_next = Some(editor_id(&doc.path));
+        } else {
+            self.focus_active();
         }
     }
 
@@ -325,6 +493,136 @@ impl App {
                 Action::Dock(side) => self.dock(side),
                 Action::Hide => self.sidebar.visible = false,
             }
+        }
+    }
+
+    // ── Extensions ─────────────────────────────────────────────────────────
+
+    pub fn import_extension_dialog(&mut self, _ctx: &egui::Context) {
+        if let Some(path) = rfd::FileDialog::new()
+            .set_title(tr("Importer une extension", "Import an extension"))
+            .add_filter(
+                tr("Bundle codix", "codix bundle"),
+                &["codixext", "zip", "toml"],
+            )
+            .pick_file()
+        {
+            self.import_extension(&path);
+        }
+    }
+
+    pub fn import_extension(&mut self, path: &Path) {
+        match self.extensions.import(path) {
+            Ok(id) => {
+                let name = self
+                    .extensions
+                    .get(&id)
+                    .map(|e| e.manifest.display_name().to_owned())
+                    .unwrap_or_else(|| id.clone());
+                self.ext_page.selected = Some(id);
+                self.editor.open_page(Page::Extensions);
+                self.notify(
+                    tf!(
+                        "Extension « {name} » importée. Activez-la pour l'utiliser.",
+                        "Extension \"{name}\" imported. Turn it on to use it."
+                    ),
+                    false,
+                );
+            }
+            Err(err) => self.notify(
+                tf!("Import impossible : {err}", "Cannot import: {err}"),
+                true,
+            ),
+        }
+    }
+
+    pub fn set_extension_enabled(&mut self, id: &str, on: bool) {
+        self.settings.extensions.insert(id.to_owned(), on);
+    }
+
+    pub fn remove_extension(&mut self, id: &str) {
+        match self.extensions.remove(id) {
+            Ok(()) => {
+                self.settings.extensions.remove(id);
+                self.ext_page.selected = None;
+                self.notify(tr("Extension supprimée.", "Extension removed."), false);
+            }
+            Err(err) => self.notify(err, true),
+        }
+    }
+
+    // ── Commands ───────────────────────────────────────────────────────────
+
+    pub fn run(&mut self, command: Command, ctx: &egui::Context) {
+        let now = self.now;
+        match command {
+            Command::ShowCommands => {
+                if self.palette.open {
+                    self.palette.close();
+                } else {
+                    self.palette.open_with(ctx, ">");
+                }
+            }
+            Command::QuickOpen => self.palette.open_with(ctx, ""),
+            Command::OpenFolder => self.open_folder_dialog(ctx),
+            Command::CloseFolder => self.request(Pending::CloseFolder, ctx),
+            Command::Save => self.save_active(ctx),
+            Command::CloseTab => {
+                if !self.editor.tabs.is_empty() {
+                    self.request(Pending::CloseTab(self.editor.active), ctx);
+                }
+            }
+            Command::NextTab | Command::PreviousTab => {
+                self.editor.cycle(command == Command::NextTab);
+                self.focus_active();
+            }
+            Command::ToggleSidebar => self.sidebar.visible = !self.sidebar.visible,
+            Command::MoveSidebar => {
+                let other = match self.sidebar.side {
+                    Side::Left => Side::Right,
+                    Side::Right => Side::Left,
+                };
+                self.dock(other);
+            }
+            Command::ToggleTerminal => self.toggle_terminal(ctx),
+            Command::NewTerminal => self.open_terminal(None, ctx),
+            Command::OpenSettings => self.editor.open_page(Page::Settings),
+            Command::OpenShortcuts => {
+                self.editor.open_page(Page::Settings);
+                self.settings_page.focus(settings::Key::Keybindings, now);
+            }
+            Command::OpenExtensions => self.editor.open_page(Page::Extensions),
+            Command::ImportExtension => self.import_extension_dialog(ctx),
+            Command::FormatDocument => {
+                if let Some(serial) = self.editor.active_doc().map(|d| d.serial) {
+                    self.start_format(ctx, serial, false, true);
+                }
+            }
+            Command::TriggerSuggest => {
+                let language = self.editor.active_doc().and_then(|d| d.language);
+                match language {
+                    Some(l) if !self.extensions.completions(l).is_empty() => self.suggest_now = true,
+                    Some(_) | None if self.editor.active_doc().is_some() => self.notify(
+                        tr(
+                            "Pas de suggestions pour ce fichier : activez l'extension Suggestions (Ctrl+Maj+X).",
+                            "No suggestions for this file: turn on the Suggestions extension (Ctrl+Shift+X).",
+                        ),
+                        false,
+                    ),
+                    _ => {}
+                }
+            }
+            Command::ToggleWordWrap => self.settings.word_wrap = !self.settings.word_wrap,
+            Command::ToggleTheme => self.set_dark(ctx, !self.dark),
+            Command::ToggleAnimations => self.settings.animations = Some(!motion::enabled()),
+            Command::ZoomIn => {
+                self.settings.zoom = (self.settings.zoom + 0.1).min(*settings::ZOOMS.end())
+            }
+            Command::ZoomOut => {
+                self.settings.zoom = (self.settings.zoom - 0.1).max(*settings::ZOOMS.start())
+            }
+            Command::ZoomReset => self.settings.zoom = 1.0,
+            Command::Quit => self.request(Pending::Quit, ctx),
         }
     }
 
@@ -353,8 +651,10 @@ impl App {
         }
     }
 
+    /// Run the commands whose shortcuts were pressed this frame.
     fn shortcuts(&mut self, ctx: &egui::Context) {
-        if self.pending.is_some() {
+        // A modal waits for an answer; the shortcut editor wants the raw keys.
+        if self.pending.is_some() || self.settings_page.capturing.is_some() {
             return;
         }
         let terminal_focused = self
@@ -362,69 +662,10 @@ impl App {
             .sessions
             .iter()
             .any(|s| ctx.memory(|m| m.has_focus(terminal_id(s.id))));
-
-        // Ctrl+` toggles the terminal, Ctrl+Shift+` opens another one. The key left of 1
-        // counts whatever the layout (² on AZERTY), as in VS Code; Ctrl+J also toggles.
-        let (mut toggle_terminal, mut new_terminal) = (false, false);
-        ctx.input_mut(|i| {
-            i.events.retain(|e| match e {
-                Event::Key {
-                    key,
-                    physical_key,
-                    pressed,
-                    modifiers,
-                    ..
-                } if modifiers.command
-                    && (*key == Key::Backtick || *physical_key == Some(Key::Backtick)) =>
-                {
-                    if *pressed {
-                        if modifiers.shift {
-                            new_terminal = true;
-                        } else {
-                            toggle_terminal = true;
-                        }
-                    }
-                    false
-                }
-                _ => true,
-            });
-        });
-        let consume = |m: Modifiers, k: Key| {
-            ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(m, k)))
-        };
-        if consume(Modifiers::COMMAND, Key::J) {
-            toggle_terminal = true;
-        }
-        if new_terminal {
-            self.open_terminal(None, ctx);
-        } else if toggle_terminal {
-            self.toggle_terminal(ctx);
-        }
-        if consume(Modifiers::COMMAND, Key::O) {
-            self.open_folder_dialog(ctx);
-        }
-        if consume(Modifiers::COMMAND, Key::B) {
-            self.sidebar.visible = !self.sidebar.visible;
-        }
-        // Inside the terminal these keys belong to the shell.
-        if terminal_focused {
-            return;
-        }
-        if consume(Modifiers::COMMAND, Key::S) {
-            self.save_active();
-        }
-        if consume(Modifiers::COMMAND, Key::W) && !self.editor.docs.is_empty() {
-            self.request(Pending::CloseTab(self.editor.active), ctx);
-        }
-        let back = consume(Modifiers::CTRL | Modifiers::SHIFT, Key::Tab)
-            || consume(Modifiers::COMMAND, Key::PageUp);
-        let forward =
-            consume(Modifiers::CTRL, Key::Tab) || consume(Modifiers::COMMAND, Key::PageDown);
-        if back || forward {
-            self.editor.cycle(forward);
-            if let Some(doc) = self.editor.active() {
-                self.focus_next = Some(editor_id(&doc.path));
-            }
+        let keymap = &self.keymap;
+        let run = ctx.input_mut(|i| keymap.take(&mut i.events, terminal_focused));
+        for command in run {
+            self.run(command, ctx);
         }
     }
 
@@ -443,108 +684,101 @@ impl App {
 
     // ── Menus ──────────────────────────────────────────────────────────────
 
-    /// File / View / Terminal / Help, laid out by the title bar.
+    /// File / Edit / View / Terminal / Help, laid out by the title bar.
     pub fn menus(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
-        let shortcut = |m: Modifiers, k: Key| ctx.format_shortcut(&KeyboardShortcut::new(m, k));
-        let item = |text: &str, keys: String| egui::Button::new(text).shortcut_text(keys);
+        let mut chosen: Option<Command> = None;
+        let mut recent_choice: Option<PathBuf> = None;
+        let mut close_terminal = false;
+        let keymap = &self.keymap;
+        let item = |ui: &mut Ui, command: Command, enabled: bool, chosen: &mut Option<Command>| {
+            let button = egui::Button::new(commands::info(command).title())
+                .shortcut_text(keymap.label(command));
+            if ui.add_enabled(enabled, button).clicked() {
+                *chosen = Some(command);
+            }
+        };
+        let has_doc = self.editor.active_doc().is_some();
+        let has_tab = !self.editor.tabs.is_empty();
 
         ui.menu_button(tr("Fichier", "File"), |ui| {
-            if ui
-                .add(item(
-                    tr("Ouvrir un dossier…", "Open folder…"),
-                    shortcut(Modifiers::COMMAND, Key::O),
-                ))
-                .clicked()
-            {
-                self.open_folder_dialog(&ctx);
-            }
-            ui.add_enabled_ui(!self.recent.is_empty(), |ui| {
+            item(ui, Command::OpenFolder, true, &mut chosen);
+            item(
+                ui,
+                Command::QuickOpen,
+                self.workspace.is_some(),
+                &mut chosen,
+            );
+            let recent = self.recent.clone();
+            ui.add_enabled_ui(!recent.is_empty(), |ui| {
                 ui.menu_button(tr("Dossiers récents", "Recent folders"), |ui| {
-                    for path in self.recent.clone() {
+                    for path in recent {
                         if ui.button(path.display().to_string()).clicked() {
-                            self.open_recent(path, &ctx);
+                            recent_choice = Some(path);
                             ui.close();
                         }
                     }
                 });
             });
             ui.separator();
-            let dirty = self.editor.active().is_some_and(|d| d.is_dirty());
-            if ui
-                .add_enabled(
-                    dirty,
-                    item(
-                        tr("Enregistrer", "Save"),
-                        shortcut(Modifiers::COMMAND, Key::S),
-                    ),
-                )
-                .clicked()
-            {
-                self.save_active();
-            }
-            if ui
-                .add_enabled(
-                    !self.editor.docs.is_empty(),
-                    item(
-                        tr("Fermer l'onglet", "Close tab"),
-                        shortcut(Modifiers::COMMAND, Key::W),
-                    ),
-                )
-                .clicked()
-            {
-                self.request(Pending::CloseTab(self.editor.active), &ctx);
-            }
-            if ui
-                .add_enabled(
-                    self.workspace.is_some(),
-                    egui::Button::new(tr("Fermer le dossier", "Close folder")),
-                )
-                .clicked()
-            {
-                self.request(Pending::CloseFolder, &ctx);
-            }
+            let dirty = self.editor.active_doc().is_some_and(|d| d.is_dirty());
+            item(ui, Command::Save, dirty, &mut chosen);
+            item(ui, Command::CloseTab, has_tab, &mut chosen);
+            item(
+                ui,
+                Command::CloseFolder,
+                self.workspace.is_some(),
+                &mut chosen,
+            );
             ui.separator();
-            if ui.button(tr("Quitter", "Quit")).clicked() {
-                self.request(Pending::Quit, &ctx);
+            item(ui, Command::OpenSettings, true, &mut chosen);
+            item(ui, Command::OpenExtensions, true, &mut chosen);
+            ui.separator();
+            item(ui, Command::Quit, true, &mut chosen);
+        });
+
+        ui.menu_button(tr("Édition", "Edit"), |ui| {
+            item(ui, Command::FormatDocument, has_doc, &mut chosen);
+            item(ui, Command::TriggerSuggest, has_doc, &mut chosen);
+            ui.separator();
+            let mut wrap = self.settings.word_wrap;
+            if ui
+                .add(egui::Checkbox::new(
+                    &mut wrap,
+                    tr("Retour à la ligne", "Word wrap"),
+                ))
+                .on_hover_text(keymap.label(Command::ToggleWordWrap))
+                .changed()
+            {
+                chosen = Some(Command::ToggleWordWrap);
             }
         });
 
         ui.menu_button(tr("Affichage", "View"), |ui| {
+            item(ui, Command::ShowCommands, true, &mut chosen);
+            ui.separator();
             let mut visible = self.sidebar.visible;
             if ui
                 .add(egui::Checkbox::new(
                     &mut visible,
                     tr("Panneau latéral", "Side panel"),
                 ))
-                .on_hover_text(shortcut(Modifiers::COMMAND, Key::B))
+                .on_hover_text(keymap.label(Command::ToggleSidebar))
                 .changed()
             {
-                self.sidebar.visible = visible;
+                chosen = Some(Command::ToggleSidebar);
             }
-            let (label, other) = match self.sidebar.side {
-                Side::Left => (
-                    tr("Placer le panneau à droite", "Move side panel to the right"),
-                    Side::Right,
-                ),
-                Side::Right => (
-                    tr("Placer le panneau à gauche", "Move side panel to the left"),
-                    Side::Left,
-                ),
-            };
-            if ui.button(label).clicked() {
-                self.dock(other);
-            }
+            item(ui, Command::MoveSidebar, true, &mut chosen);
             let mut terminal = self.terminals.visible && !self.terminals.sessions.is_empty();
             if ui
                 .add(egui::Checkbox::new(
                     &mut terminal,
                     tr("Terminal", "Terminal"),
                 ))
-                .on_hover_text("Ctrl+`")
+                .on_hover_text(keymap.label(Command::ToggleTerminal))
                 .changed()
             {
-                self.toggle_terminal(&ctx);
+                chosen = Some(Command::ToggleTerminal);
             }
             ui.separator();
             let mut dark = self.dark;
@@ -552,24 +786,24 @@ impl App {
                 .checkbox(&mut dark, tr("Mode sombre", "Dark mode"))
                 .changed()
             {
-                self.set_dark(&ctx, dark);
+                chosen = Some(Command::ToggleTheme);
             }
             let mut animations = motion::enabled();
             if ui
                 .checkbox(&mut animations, tr("Animations", "Animations"))
-                .on_hover_text(tr(
-                    "Suit par défaut le réglage « Effets d'animation » du système.",
-                    "Follows the system's animation effects setting by default.",
-                ))
                 .changed()
             {
-                self.animations = Some(animations);
-                motion::set_enabled(&ctx, animations);
+                chosen = Some(Command::ToggleAnimations);
             }
+            ui.separator();
+            item(ui, Command::ZoomIn, true, &mut chosen);
+            item(ui, Command::ZoomOut, true, &mut chosen);
+            item(ui, Command::ZoomReset, true, &mut chosen);
+            ui.separator();
             ui.menu_button(tr("Langue", "Language"), |ui| {
                 for lang in Lang::ALL {
                     if ui.radio(i18n::lang() == lang, lang.native_name()).clicked() {
-                        self.set_language(lang);
+                        i18n::set_lang(lang);
                         ui.close();
                     }
                 }
@@ -577,15 +811,8 @@ impl App {
         });
 
         ui.menu_button(tr("Terminal", "Terminal"), |ui| {
-            if ui
-                .add(item(
-                    tr("Nouveau terminal", "New terminal"),
-                    "Ctrl+Shift+`".into(),
-                ))
-                .clicked()
-            {
-                self.open_terminal(None, &ctx);
-            }
+            item(ui, Command::NewTerminal, true, &mut chosen);
+            item(ui, Command::ToggleTerminal, true, &mut chosen);
             if ui
                 .add_enabled(
                     !self.terminals.sessions.is_empty(),
@@ -593,8 +820,7 @@ impl App {
                 )
                 .clicked()
             {
-                let active = self.terminals.active;
-                self.terminals.close(active);
+                close_terminal = true;
             }
         });
 
@@ -608,10 +834,20 @@ impl App {
                 env!("CARGO_PKG_VERSION")
             )));
             ui.separator();
-            for line in shortcut_help() {
-                ui.label(line);
-            }
+            item(ui, Command::ShowCommands, true, &mut chosen);
+            item(ui, Command::OpenShortcuts, true, &mut chosen);
         });
+
+        if let Some(path) = recent_choice {
+            self.open_recent(path, &ctx);
+        }
+        if close_terminal {
+            let active = self.terminals.active;
+            self.terminals.close(active);
+        }
+        if let Some(command) = chosen {
+            self.run(command, &ctx);
+        }
     }
 
     // ── Panels ─────────────────────────────────────────────────────────────
@@ -622,6 +858,16 @@ impl App {
         let full = ui.max_rect();
         let bar = Rect::from_min_size(full.min, vec2(full.width(), TERMINAL_BAR));
         let (mut activate, mut close, mut new, mut hide) = (None, None, false, false);
+        let hide_tip = tf!(
+            "Masquer ({})",
+            "Hide ({})",
+            self.keymap.label(Command::ToggleTerminal)
+        );
+        let new_tip = tf!(
+            "Nouveau terminal ({})",
+            "New terminal ({})",
+            self.keymap.label(Command::NewTerminal)
+        );
         ui.scope_builder(
             UiBuilder::new()
                 .max_rect(bar.shrink2(vec2(12.0, 4.0)))
@@ -645,25 +891,10 @@ impl App {
                     }
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if theme::icon_button(
-                        ui,
-                        Icon::ChevronDown,
-                        tr("Masquer (Ctrl+`)", "Hide (Ctrl+`)"),
-                    )
-                    .clicked()
-                    {
+                    if theme::icon_button(ui, Icon::ChevronDown, &hide_tip).clicked() {
                         hide = true;
                     }
-                    if theme::icon_button(
-                        ui,
-                        Icon::Plus,
-                        tr(
-                            "Nouveau terminal (Ctrl+Shift+`)",
-                            "New terminal (Ctrl+Shift+`)",
-                        ),
-                    )
-                    .clicked()
-                    {
+                    if theme::icon_button(ui, Icon::Plus, &new_tip).clicked() {
                         new = true;
                     }
                 });
@@ -698,12 +929,12 @@ impl App {
         let c = theme::pal();
         let full = ui.max_rect();
         ui.painter().rect_filled(full, CornerRadius::ZERO, c.canvas);
-        if self.workspace.is_none() && self.editor.docs.is_empty() {
-            welcome::show(self, ui);
-            return;
-        }
-        if self.editor.docs.is_empty() {
-            empty_hint(ui, full);
+        if self.editor.tabs.is_empty() {
+            if self.workspace.is_none() {
+                welcome::show(self, ui);
+            } else {
+                empty_hint(ui, full, &self.keymap);
+            }
             return;
         }
 
@@ -718,20 +949,70 @@ impl App {
         match action {
             Some(TabAction::Activate(i)) => {
                 self.editor.active = i;
-                if let Some(doc) = self.editor.active() {
-                    self.focus_next = Some(editor_id(&doc.path));
-                }
+                self.focus_active();
             }
             Some(TabAction::Close(i)) => self.request(Pending::CloseTab(i), &ctx),
             None => {}
         }
 
         let area = Rect::from_min_max(pos2(full.left(), bar.bottom()), full.max);
-        if let Some(doc) = self.editor.active_mut() {
-            let id = editor_id(&doc.path);
-            ui.scope_builder(UiBuilder::new().max_rect(area), |ui| {
-                view::show(doc, ui, id)
-            });
+        let page = match self.editor.active() {
+            Some(Tab::Page(p)) => Some(*p),
+            _ => None,
+        };
+        match page {
+            Some(Page::Settings) => {
+                ui.scope_builder(UiBuilder::new().max_rect(area), |ui| {
+                    settings_page::show(self, ui)
+                });
+            }
+            Some(Page::Extensions) => {
+                ui.scope_builder(UiBuilder::new().max_rect(area), |ui| {
+                    extensions_page::show(self, ui)
+                });
+            }
+            None => {
+                let suggest_now = std::mem::take(&mut self.suggest_now);
+                let settings = &self.settings;
+                let extensions = &self.extensions;
+                if let Some(doc) = self.editor.active_doc_mut() {
+                    let id = editor_id(&doc.path);
+                    let options = view::Options {
+                        settings,
+                        completions: doc
+                            .language
+                            .map(|l| extensions.completions(l))
+                            .unwrap_or_default(),
+                        suggest_now,
+                    };
+                    ui.scope_builder(UiBuilder::new().max_rect(area), |ui| {
+                        view::show(doc, ui, id, &options)
+                    });
+                }
+            }
+        }
+    }
+
+    fn show_palette(&mut self, ctx: &egui::Context, window: Rect) {
+        let action = self.palette.show(
+            ctx,
+            &self.keymap,
+            self.workspace.as_mut(),
+            window.center().x,
+            window.top() + titlebar::HEIGHT,
+        );
+        match action {
+            Some(palette::Action::Run(command)) => self.run(command, ctx),
+            Some(palette::Action::OpenSetting(key)) => {
+                self.editor.open_page(Page::Settings);
+                self.settings_page.focus(key, self.now);
+            }
+            Some(palette::Action::OpenFile(rel)) => {
+                if let Some(path) = self.workspace.as_ref().map(|ws| ws.abs(&rel)) {
+                    self.open_file(&path);
+                }
+            }
+            None => {}
         }
     }
 
@@ -773,6 +1054,7 @@ impl App {
                     .corner_radius(CornerRadius::same(16))
                     .inner_margin(Margin::symmetric(16, 8))
                     .show(ui, |ui| {
+                        ui.set_max_width(560.0);
                         ui.label(RichText::new(&toast.text).color(text));
                     });
             });
@@ -782,15 +1064,26 @@ impl App {
         let Some(action) = self.pending.clone() else {
             return;
         };
-        let involved: Vec<usize> = match &action {
-            Pending::CloseTab(i) => vec![*i],
-            _ => (0..self.editor.docs.len())
-                .filter(|&i| self.editor.docs[i].is_dirty())
+        let involved: Vec<u64> = match &action {
+            Pending::CloseTab(i) => self
+                .editor
+                .tabs
+                .get(*i)
+                .and_then(Tab::doc)
+                .map(|d| vec![d.serial])
+                .unwrap_or_default(),
+            _ => self
+                .editor
+                .docs()
+                .filter(|d| d.is_dirty())
+                .map(|d| d.serial)
                 .collect(),
         };
-        let names: Vec<String> = involved
-            .iter()
-            .filter_map(|&i| self.editor.docs.get(i).map(|d| d.name.clone()))
+        let names: Vec<String> = self
+            .editor
+            .docs()
+            .filter(|d| involved.contains(&d.serial))
+            .map(|d| d.name.clone())
             .collect();
         let mut choice = None;
         egui::Modal::new(Id::unique("codix-unsaved")).show(ctx, |ui| {
@@ -838,7 +1131,7 @@ impl App {
         match choice {
             Some(true) => {
                 self.pending = None;
-                if self.save_docs(&involved) {
+                if self.save_serials(&involved) {
                     self.perform(action, ctx);
                 }
             }
@@ -852,11 +1145,11 @@ impl App {
 }
 
 /// The editor area with no file open.
-fn empty_hint(ui: &mut Ui, full: Rect) {
+fn empty_hint(ui: &mut Ui, full: Rect, keymap: &Keymap) {
     let c = theme::pal();
     let column = Rect::from_center_size(
         full.center(),
-        vec2(360.0_f32.min(full.width() - 32.0), 220.0),
+        vec2(380.0_f32.min(full.width() - 32.0), 260.0),
     );
     ui.scope_builder(
         UiBuilder::new()
@@ -870,28 +1163,30 @@ fn empty_hint(ui: &mut Ui, full: Rect) {
                 "Pick a file in the side panel.",
             )));
             ui.add_space(16.0);
-            for line in shortcut_help() {
-                ui.label(RichText::new(line).color(c.body));
+            for command in [
+                Command::QuickOpen,
+                Command::ShowCommands,
+                Command::ToggleTerminal,
+                Command::ToggleSidebar,
+                Command::OpenSettings,
+                Command::OpenExtensions,
+            ] {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(keymap.label(command))
+                            .family(egui::FontFamily::Monospace)
+                            .color(c.text),
+                    );
+                    ui.label(RichText::new(commands::info(command).title()).color(c.body));
+                });
+                ui.add_space(6.0);
             }
         },
     );
 }
 
-fn shortcut_help() -> [&'static str; 6] {
-    [
-        tr("Ctrl+O   ouvrir un dossier", "Ctrl+O   open a folder"),
-        tr(
-            "Ctrl+B   afficher le panneau latéral",
-            "Ctrl+B   show the side panel",
-        ),
-        tr("Ctrl+`   ouvrir le terminal", "Ctrl+`   open the terminal"),
-        tr("Ctrl+S   enregistrer", "Ctrl+S   save"),
-        tr("Ctrl+W   fermer l'onglet", "Ctrl+W   close the tab"),
-        tr("Ctrl+Tab   onglet suivant", "Ctrl+Tab   next tab"),
-    ]
-}
-
-/// Settings kept between sessions (eframe's app storage).
+/// Window and panel preferences kept between sessions (eframe's app storage).
+/// Behaviour settings are kept apart, in [`Settings`].
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 struct Prefs {
@@ -899,6 +1194,7 @@ struct Prefs {
     dark: bool,
     side: Side,
     sidebar_visible: bool,
+    /// Moved to the settings; read once to keep an older choice.
     animations: Option<bool>,
     recent: Vec<PathBuf>,
     last_folder: Option<PathBuf>,
@@ -931,22 +1227,25 @@ impl eframe::App for App {
             dark: self.dark,
             side: self.sidebar.side,
             sidebar_visible: self.sidebar.visible,
-            animations: self.animations,
+            animations: None,
             recent: self.recent.clone(),
             last_folder: self.workspace.as_ref().map(|w| w.root.clone()),
         };
         eframe::set_value(storage, PREFS_KEY, &prefs);
+        eframe::set_value(storage, SETTINGS_KEY, &self.settings);
     }
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.now = ctx.input(|i| i.time);
+        self.apply_settings(&ctx);
         self.handle_close(&ctx);
         self.dropped_files(&ctx);
         if let Some(ws) = &mut self.workspace {
             ws.poll(&ctx);
         }
         self.terminals.poll(&ctx);
+        self.poll_formats();
         self.shortcuts(&ctx);
         self.update_title(&ctx);
         if let Some(id) = self.focus_next.take() {
@@ -1016,6 +1315,7 @@ impl eframe::App for App {
 
         CentralPanel::no_frame().show(ui, |ui| self.central(ui));
         titlebar::resize_edges(ui, window);
+        self.show_palette(&ctx, window);
         self.show_toast(&ctx);
         self.pending_modal(&ctx);
     }

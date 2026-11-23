@@ -265,10 +265,19 @@ pub fn icons() -> FontFamily {
 }
 
 /// Size of the code and terminal text.
-pub const CODE_SIZE: f32 = 13.0;
+/// Size of the code and terminal text (Font size setting), stored as f32 bits.
+static CODE_SIZE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x4150_0000); // 13.0
+
+pub fn code_size() -> f32 {
+    f32::from_bits(CODE_SIZE.load(Ordering::Relaxed))
+}
+
+pub fn set_code_size(size: f32) {
+    CODE_SIZE.store(size.to_bits(), Ordering::Relaxed);
+}
 
 pub fn code_font() -> FontId {
-    FontId::new(CODE_SIZE, FontFamily::Monospace)
+    FontId::new(code_size(), FontFamily::Monospace)
 }
 
 pub fn install(ctx: &egui::Context, dark: bool) {
@@ -358,7 +367,7 @@ fn style(style: &mut egui::Style) {
         (TextStyle::Heading, FontId::new(20.0, display())),
         (
             TextStyle::Monospace,
-            FontId::new(CODE_SIZE, FontFamily::Monospace),
+            FontId::new(code_size(), FontFamily::Monospace),
         ),
     ]
     .into();
