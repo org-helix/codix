@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- codix app icon. Helix palette: ink tile, Pale Amber code brackets, Red text cursor. -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#322921"/>
+      <stop offset="1" stop-color="#1e1914"/>
+    </linearGradient>
+  </defs>
+  <rect x="40" y="40" width="944" height="944" rx="212" fill="url(#bg)"/>
+  <g fill="none" stroke="#faf6ed" stroke-width="64" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M376 340 L212 512 L376 684"/>
+    <path d="M648 340 L812 512 L648 684"/>
+  </g>
+  <rect x="482" y="296" width="60" height="432" rx="30" fill="#b24e30"/>
+</svg>
