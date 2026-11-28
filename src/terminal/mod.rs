@@ -72,15 +72,13 @@ impl Session {
     /// Start a shell in `cwd`: `shell` (program and arguments) or, if empty, the default.
     pub fn spawn(cwd: &Path, ctx: &egui::Context, id: u64, shell: &str) -> Result<Self, String> {
         let (program, args) = chosen_shell(shell);
-        let mut options = tty::Options {
+        let options = tty::Options {
             shell: Some(tty::Shell::new(program.clone(), args)),
             working_directory: Some(cwd.to_path_buf()),
+            #[cfg(windows)]
+            escape_args: true,
             ..Default::default()
         };
-        #[cfg(windows)]
-        {
-            options.escape_args = true;
-        }
         let size = GridSize {
             cols: 80,
             lines: 24,
