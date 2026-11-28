@@ -530,7 +530,13 @@ mod tests {
         overrides.insert("palette.commands".to_owned(), "Shift+Alt+P".to_owned());
         overrides.insert("file.save".to_owned(), String::new());
         let keymap = Keymap::new(&overrides);
-        assert_eq!(keymap.label(Command::ShowCommands), "Shift+Alt+P");
+        // The stored text, not the label: labels use ⌘ and ⌥ on macOS.
+        assert_eq!(
+            keymap
+                .shortcut(Command::ShowCommands)
+                .map(Shortcut::to_text),
+            Some("Shift+Alt+P".to_owned())
+        );
         assert_eq!(keymap.shortcut(Command::Save), None);
     }
 
