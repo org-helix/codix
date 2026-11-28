@@ -108,4 +108,6 @@ Icons are glyphs of [Lucide](https://lucide.dev) (ISC licence), never third-part
 
 ## Licence
 
-GNU General Public License, version 3.
+codix is free software, released under the [GNU General Public License, version 3](LICENSE). You may use, study, share and change it; versions you distribute must stay under the same licence. The bundled fonts keep their own licence (SIL Open Font License).
+
+Questions, ideas and bug reports are welcome in the [issues](https://github.com/org-helix/codix/issues). Before sending a change, read the [Helix contributing guide](https://github.com/org-helix/.github/blob/main/CONTRIBUTING.md); to report a security problem, follow the [security policy](https://github.com/org-helix/.github/blob/main/SECURITY.md).
