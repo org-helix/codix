@@ -19,6 +19,8 @@ lucide-icons = "1.77"
 # Extension manifests (codix-extension.toml) and bundles (.codixext = zip).
 toml = "1.2"
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+# Delete from the side panel goes to the system's trash, never straight to oblivion.
+trash = "=5.2.9"
 
 # Icon and version information in codix.exe.
 [target.'cfg(windows)'.build-dependencies]

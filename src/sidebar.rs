@@ -35,6 +35,11 @@ pub enum Action {
     OpenFolder,
     Dock(Side),
     Hide,
+    /// Create a file or a folder in this folder (absolute path).
+    NewFile(PathBuf),
+    NewFolder(PathBuf),
+    Rename(PathBuf),
+    Delete(PathBuf),
 }
 
 pub struct Sidebar {
@@ -206,6 +211,15 @@ impl Sidebar {
                 ui.label(theme::eyebrow(tr("Dossier en cours", "Current folder")));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
+                    // New entries go into the selected folder, or next to the selected file.
+                    let target = match &ws.selected {
+                        Some(rel) if ws.abs(rel).is_dir() => ws.abs(rel),
+                        Some(rel) => ws
+                            .abs(rel)
+                            .parent()
+                            .map_or(ws.root.clone(), |p| p.to_path_buf()),
+                        None => ws.root.clone(),
+                    };
                     if theme::icon_button(
                         ui,
                         Icon::ChevronsDownUp,
@@ -219,6 +233,16 @@ impl Sidebar {
                         .clicked()
                     {
                         ws.refresh();
+                    }
+                    if theme::icon_button(ui, Icon::FolderPlus, tr("Nouveau dossier", "New folder"))
+                        .clicked()
+                    {
+                        actions.push(Action::NewFolder(target.clone()));
+                    }
+                    if theme::icon_button(ui, Icon::FilePlus, tr("Nouveau fichier", "New file"))
+                        .clicked()
+                    {
+                        actions.push(Action::NewFile(target.clone()));
                     }
                 });
             },
@@ -464,6 +488,22 @@ impl Sidebar {
                     }
                     if ui.button(reveal_label()).clicked() {
                         actions.push(Action::Reveal(abs.clone()));
+                    }
+                    ui.separator();
+                    if ui.button(tr("Nouveau fichier…", "New file…")).clicked() {
+                        actions.push(Action::NewFile(folder.clone()));
+                    }
+                    if ui.button(tr("Nouveau dossier…", "New folder…")).clicked() {
+                        actions.push(Action::NewFolder(folder.clone()));
+                    }
+                    if ui.button(tr("Renommer…", "Rename…")).clicked() {
+                        actions.push(Action::Rename(abs.clone()));
+                    }
+                    if ui
+                        .button(egui::RichText::new(tr("Supprimer", "Delete")).color(c.error))
+                        .clicked()
+                    {
+                        actions.push(Action::Delete(abs.clone()));
                     }
                 });
             }

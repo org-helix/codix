@@ -35,6 +35,15 @@ const TERMINAL_BAR: f32 = 36.0;
 const TAB_BAR: f32 = tabs::HEIGHT + 6.0;
 const TOAST_SECONDS: f64 = 4.0;
 
+/// A name to type, or a deletion to confirm (side panel and File menu).
+#[derive(Clone, Debug)]
+pub enum Prompt {
+    NewFile { dir: PathBuf, name: String },
+    NewFolder { dir: PathBuf, name: String },
+    Rename { path: PathBuf, name: String },
+    Delete { path: PathBuf },
+}
+
 /// An action that waits for the user to decide about unsaved changes.
 #[derive(Clone, Debug)]
 enum Pending {
@@ -73,6 +82,12 @@ pub struct App {
     pub keymap: Keymap,
     pub extensions: Extensions,
     pub palette: Palette,
+    /// The find / replace / go to line bar above the editor.
+    pub find: crate::findbar::FindBar,
+    /// The Search tab.
+    pub search: crate::search::Search,
+    prompt: Option<Prompt>,
+    prompt_error: Option<String>,
     pub settings_page: SettingsPage,
     pub ext_page: ExtensionsPage,
     pub recent: Vec<PathBuf>,
@@ -130,6 +145,10 @@ impl App {
             extensions,
             settings,
             palette: Palette::default(),
+            find: Default::default(),
+            search: Default::default(),
+            prompt: None,
+            prompt_error: None,
             settings_page: SettingsPage::default(),
             ext_page: ExtensionsPage::default(),
             recent: prefs.recent.into_iter().filter(|p| p.is_dir()).collect(),
@@ -323,6 +342,195 @@ impl App {
         }
     }
 
+    /// Open a file and select `start..end` (char columns) on `line` (0-based).
+    pub fn open_at(&mut self, path: &Path, line: usize, start: usize, end: usize) {
+        self.open_file(path);
+        if let Some(doc) = self.editor.active_doc_mut()
+            && doc.path == path
+        {
+            let line = line.min(doc.line_count().saturating_sub(1));
+            let len = doc.line_len(line);
+            let (a, b) = (doc.pos(line, start.min(len)), doc.pos(line, end.min(len)));
+            doc.move_to(a, false);
+            doc.move_to(b, true);
+        }
+    }
+
+    // ── New, rename, delete ────────────────────────────────────────────────
+
+    /// Run what the prompt asked for. Returns an error to show, or None when done.
+    fn apply_prompt(&mut self, prompt: &Prompt) -> Result<(), String> {
+        let check = |name: &str| -> Result<(), String> {
+            let name = name.trim();
+            if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\\']) {
+                Err(tr(
+                    "Saisissez un nom, sans / ni \\.",
+                    "Type a name, without / or \\.",
+                )
+                .to_owned())
+            } else {
+                Ok(())
+            }
+        };
+        let exists = |p: &Path| {
+            let name = file_name(p);
+            tf!("{name} existe déjà.", "{name} already exists.")
+        };
+        match prompt {
+            Prompt::NewFile { dir, name } => {
+                check(name)?;
+                let path = dir.join(name.trim());
+                if path.exists() {
+                    return Err(exists(&path));
+                }
+                if let Some(parent) = path.parent() {
+                    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+                }
+                std::fs::File::create_new(&path).map_err(|e| e.to_string())?;
+                self.refresh_tree();
+                self.open_file(&path);
+            }
+            Prompt::NewFolder { dir, name } => {
+                check(name)?;
+                let path = dir.join(name.trim());
+                if path.exists() {
+                    return Err(exists(&path));
+                }
+                std::fs::create_dir_all(&path).map_err(|e| e.to_string())?;
+                self.refresh_tree();
+            }
+            Prompt::Rename { path, name } => {
+                check(name)?;
+                let to = path.with_file_name(name.trim());
+                if to == *path {
+                    return Ok(());
+                }
+                // A case-only rename is the same file on Windows and macOS.
+                let same =
+                    to.to_string_lossy().to_lowercase() == path.to_string_lossy().to_lowercase();
+                if to.exists() && !same {
+                    return Err(exists(&to));
+                }
+                std::fs::rename(path, &to).map_err(|e| e.to_string())?;
+                // Open tabs follow the file, or the files inside the folder.
+                for doc in self.editor.docs_mut() {
+                    if let Ok(rest) = doc.path.strip_prefix(path) {
+                        let moved = if rest.as_os_str().is_empty() {
+                            to.clone()
+                        } else {
+                            to.join(rest)
+                        };
+                        doc.retarget(&moved);
+                    }
+                }
+                self.refresh_tree();
+            }
+            Prompt::Delete { path } => {
+                trash::delete(path).map_err(|e| e.to_string())?;
+                // Tabs of the deleted file (or of files inside the deleted folder) close.
+                let gone: Vec<usize> = self
+                    .editor
+                    .tabs
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, t)| t.doc().is_some_and(|d| d.path.starts_with(path)))
+                    .map(|(i, _)| i)
+                    .collect();
+                for i in gone.into_iter().rev() {
+                    self.editor.close(i);
+                }
+                self.refresh_tree();
+                let name = file_name(path);
+                self.notify(
+                    tf!("{name} est dans la corbeille.", "{name} is in the trash."),
+                    false,
+                );
+            }
+        }
+        Ok(())
+    }
+
+    fn refresh_tree(&mut self) {
+        if let Some(ws) = &mut self.workspace {
+            ws.refresh();
+        }
+    }
+
+    /// The name to type (new file, new folder, rename) or the deletion to confirm.
+    fn prompt_modal(&mut self, ctx: &egui::Context) {
+        let Some(mut prompt) = self.prompt.take() else {
+            return;
+        };
+        let mut done = false;
+        let mut cancel = false;
+        let id = Id::unique("codix-prompt");
+        egui::Modal::new(id).show(ctx, |ui| {
+            ui.set_width(380.0);
+            let (title, field) = match &mut prompt {
+                Prompt::NewFile { name, .. } => (tr("Nouveau fichier", "New file"), Some(name)),
+                Prompt::NewFolder { name, .. } => (tr("Nouveau dossier", "New folder"), Some(name)),
+                Prompt::Rename { name, .. } => (tr("Renommer", "Rename"), Some(name)),
+                Prompt::Delete { .. } => (tr("Supprimer ?", "Delete?"), None),
+            };
+            ui.label(theme::title(title));
+            ui.add_space(8.0);
+            match field {
+                Some(name) => {
+                    let resp = ui.add(
+                        egui::TextEdit::singleline(name)
+                            .hint_text(tr("nom, ou dossier/nom", "name, or folder/name"))
+                            .desired_width(f32::INFINITY),
+                    );
+                    if ui.memory(|m| m.focused().is_none()) {
+                        resp.request_focus();
+                    }
+                    if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                        done = true;
+                    }
+                }
+                None => {
+                    if let Prompt::Delete { path } = &prompt {
+                        let name = file_name(path);
+                        ui.label(theme::muted(tf!(
+                            "{name} ira dans la corbeille du système : vous pourrez le récupérer.",
+                            "{name} goes to the system trash: you can get it back from there."
+                        )));
+                    }
+                }
+            }
+            if let Some(err) = &self.prompt_error {
+                ui.label(RichText::new(err).color(theme::pal().error));
+            }
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                let ok = if matches!(prompt, Prompt::Delete { .. }) {
+                    tr("Supprimer", "Delete")
+                } else {
+                    tr("Valider", "OK")
+                };
+                done |= theme::primary_button(ui, ok).clicked();
+                cancel |= theme::ghost_button(ui, tr("Annuler", "Cancel")).clicked();
+            });
+            if ui.input(|i| i.key_pressed(Key::Escape)) {
+                cancel = true;
+            }
+        });
+        if cancel {
+            self.prompt_error = None;
+            return;
+        }
+        if done {
+            match self.apply_prompt(&prompt) {
+                Ok(()) => {
+                    self.prompt_error = None;
+                    return;
+                }
+                Err(e) => self.prompt_error = Some(e),
+            }
+        }
+        self.prompt = Some(prompt);
+    }
+
     /// Save the active file, formatting it first when "Format on save" is on.
     fn save_active(&mut self, ctx: &egui::Context) {
         let Some(doc) = self.editor.active_doc() else {
@@ -492,6 +700,23 @@ impl App {
                 Action::OpenFolder => self.open_folder_dialog(ctx),
                 Action::Dock(side) => self.dock(side),
                 Action::Hide => self.sidebar.visible = false,
+                Action::NewFile(dir) => {
+                    self.prompt = Some(Prompt::NewFile {
+                        dir,
+                        name: String::new(),
+                    })
+                }
+                Action::NewFolder(dir) => {
+                    self.prompt = Some(Prompt::NewFolder {
+                        dir,
+                        name: String::new(),
+                    })
+                }
+                Action::Rename(path) => {
+                    let name = file_name(&path);
+                    self.prompt = Some(Prompt::Rename { path, name });
+                }
+                Action::Delete(path) => self.prompt = Some(Prompt::Delete { path }),
             }
         }
     }
@@ -622,6 +847,72 @@ impl App {
                 self.settings.zoom = (self.settings.zoom - 0.1).max(*settings::ZOOMS.start())
             }
             Command::ZoomReset => self.settings.zoom = 1.0,
+            Command::Find | Command::Replace | Command::GoToLine => {
+                let mode = match command {
+                    Command::Find => crate::findbar::Mode::Find,
+                    Command::Replace => crate::findbar::Mode::Replace,
+                    _ => crate::findbar::Mode::GoTo,
+                };
+                let doc = self.editor.active_doc();
+                if doc.is_some() {
+                    self.find.show_mode(mode, doc);
+                }
+            }
+            Command::FindNext | Command::FindPrevious => {
+                if let Some(doc) = self.editor.active_doc_mut() {
+                    if self.find.query.is_empty() {
+                        self.find.show_mode(crate::findbar::Mode::Find, Some(doc));
+                    } else {
+                        self.find.step(doc, command == Command::FindNext);
+                    }
+                }
+            }
+            Command::SearchFolder => {
+                let selection = self
+                    .editor
+                    .active_doc()
+                    .filter(|d| !d.sel.is_empty())
+                    .map(|d| d.selected_text());
+                self.search.focus(selection);
+                self.editor.open_page(Page::Search);
+            }
+            Command::NewFile | Command::NewFolder => {
+                let Some(ws) = &self.workspace else {
+                    self.notify(
+                        tr("Ouvrez d'abord un dossier.", "Open a folder first."),
+                        true,
+                    );
+                    return;
+                };
+                let dir = match &ws.selected {
+                    Some(rel) if ws.abs(rel).is_dir() => ws.abs(rel),
+                    Some(rel) => ws
+                        .abs(rel)
+                        .parent()
+                        .map_or(ws.root.clone(), |p| p.to_path_buf()),
+                    None => ws.root.clone(),
+                };
+                let name = String::new();
+                self.prompt = Some(if command == Command::NewFile {
+                    Prompt::NewFile { dir, name }
+                } else {
+                    Prompt::NewFolder { dir, name }
+                });
+            }
+            Command::Rename => {
+                let path = self
+                    .editor
+                    .active_doc()
+                    .map(|d| d.path.clone())
+                    .or_else(|| {
+                        let ws = self.workspace.as_ref()?;
+                        ws.selected.as_ref().map(|rel| ws.abs(rel))
+                    });
+                if let Some(path) = path {
+                    let name = file_name(&path);
+                    self.prompt = Some(Prompt::Rename { path, name });
+                }
+            }
             Command::Quit => self.request(Pending::Quit, ctx),
         }
     }
@@ -654,7 +945,8 @@ impl App {
     /// Run the commands whose shortcuts were pressed this frame.
     fn shortcuts(&mut self, ctx: &egui::Context) {
         // A modal waits for an answer; the shortcut editor wants the raw keys.
-        if self.pending.is_some() || self.settings_page.capturing.is_some() {
+        if self.pending.is_some() || self.prompt.is_some() || self.settings_page.capturing.is_some()
+        {
             return;
         }
         let terminal_focused = self
@@ -702,6 +994,14 @@ impl App {
         let has_tab = !self.editor.tabs.is_empty();
 
         ui.menu_button(tr("Fichier", "File"), |ui| {
+            item(ui, Command::NewFile, self.workspace.is_some(), &mut chosen);
+            item(
+                ui,
+                Command::NewFolder,
+                self.workspace.is_some(),
+                &mut chosen,
+            );
+            ui.separator();
             item(ui, Command::OpenFolder, true, &mut chosen);
             item(
                 ui,
@@ -738,6 +1038,16 @@ impl App {
         });
 
         ui.menu_button(tr("Édition", "Edit"), |ui| {
+            item(ui, Command::Find, has_doc, &mut chosen);
+            item(ui, Command::Replace, has_doc, &mut chosen);
+            item(ui, Command::GoToLine, has_doc, &mut chosen);
+            item(
+                ui,
+                Command::SearchFolder,
+                self.workspace.is_some(),
+                &mut chosen,
+            );
+            ui.separator();
             item(ui, Command::FormatDocument, has_doc, &mut chosen);
             item(ui, Command::TriggerSuggest, has_doc, &mut chosen);
             ui.separator();
@@ -971,12 +1281,30 @@ impl App {
                     extensions_page::show(self, ui)
                 });
             }
+            Some(Page::Search) => {
+                ui.scope_builder(UiBuilder::new().max_rect(area), |ui| {
+                    crate::search::show(self, ui)
+                });
+            }
             None => {
                 let suggest_now = std::mem::take(&mut self.suggest_now);
                 let settings = &self.settings;
                 let extensions = &self.extensions;
+                let find = &mut self.find;
+                let mut refocus = None;
                 if let Some(doc) = self.editor.active_doc_mut() {
                     let id = editor_id(&doc.path);
+                    let mut area = area;
+                    if find.open && !doc.hidden {
+                        let bar = Rect::from_min_size(area.min, vec2(area.width(), find.height()));
+                        let outcome = ui
+                            .scope_builder(UiBuilder::new().max_rect(bar), |ui| find.show(ui, doc))
+                            .inner;
+                        if matches!(outcome, crate::findbar::Outcome::Closed) {
+                            refocus = Some(id);
+                        }
+                        area.min.y = bar.bottom();
+                    }
                     let options = view::Options {
                         settings,
                         completions: doc
@@ -984,10 +1312,14 @@ impl App {
                             .map(|l| extensions.completions(l))
                             .unwrap_or_default(),
                         suggest_now,
+                        matches: find.matches(doc),
                     };
                     ui.scope_builder(UiBuilder::new().max_rect(area), |ui| {
                         view::show(doc, ui, id, &options)
                     });
+                }
+                if refocus.is_some() {
+                    self.focus_next = refocus;
                 }
             }
         }
@@ -1145,6 +1477,13 @@ impl App {
 }
 
 /// The editor area with no file open.
+/// The last part of a path, for messages and the rename field.
+fn file_name(path: &Path) -> String {
+    path.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
 fn empty_hint(ui: &mut Ui, full: Rect, keymap: &Keymap) {
     let c = theme::pal();
     let column = Rect::from_center_size(
@@ -1318,5 +1657,6 @@ impl eframe::App for App {
         self.show_palette(&ctx, window);
         self.show_toast(&ctx);
         self.pending_modal(&ctx);
+        self.prompt_modal(&ctx);
     }
 }
