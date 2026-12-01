@@ -17,6 +17,7 @@ use std::path::Path;
 pub enum Page {
     Settings,
     Extensions,
+    Search,
 }
 
 pub enum Tab {
@@ -44,6 +45,7 @@ impl Tab {
             Tab::File(d) => &d.name,
             Tab::Page(Page::Settings) => tr("Réglages", "Settings"),
             Tab::Page(Page::Extensions) => tr("Extensions", "Extensions"),
+            Tab::Page(Page::Search) => tr("Recherche", "Search"),
         }
     }
 
@@ -56,6 +58,10 @@ impl Tab {
             },
             Tab::Page(Page::Extensions) => FileIcon {
                 glyph: Icon::Puzzle,
+                tint: Tint::Plain,
+            },
+            Tab::Page(Page::Search) => FileIcon {
+                glyph: Icon::Search,
                 tint: Tint::Plain,
             },
         }
@@ -71,6 +77,7 @@ impl Tab {
             Tab::File(d) => d.serial,
             Tab::Page(Page::Settings) => u64::MAX - 1,
             Tab::Page(Page::Extensions) => u64::MAX - 2,
+            Tab::Page(Page::Search) => u64::MAX - 3,
         }
     }
 }

@@ -155,6 +155,21 @@ impl Document {
         self.history.is_dirty()
     }
 
+    /// The file was renamed or moved: follow it (name, icon, language).
+    pub fn retarget(&mut self, path: &Path) {
+        self.path = path.to_path_buf();
+        self.name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        self.icon = icons::for_file(&self.name);
+        let language = crate::languages::of_path(path);
+        if language != self.language {
+            self.language = language;
+            self.syntax = crate::syntax::Highlighter::new(language);
+        }
+    }
+
     /// The file's contents as they are written to disk.
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut text = String::with_capacity(self.rope.len_bytes() + 3);

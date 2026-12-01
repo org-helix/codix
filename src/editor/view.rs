@@ -40,6 +40,8 @@ pub struct Options<'a> {
     pub completions: Vec<&'a CompletionSet>,
     /// Ctrl+Space was pressed: open the suggestions now.
     pub suggest_now: bool,
+    /// Find bar matches to highlight, as sorted char ranges.
+    pub matches: &'a [(usize, usize)],
 }
 
 pub fn show(doc: &mut Document, ui: &mut Ui, id: Id, opt: &Options) {
@@ -264,6 +266,22 @@ pub fn show(doc: &mut Document, ui: &mut Ui, id: Id, opt: &Options) {
                         text_x + galley.pos_from_cursor(CCursor::new(col - seg.start)).min.x
                     };
                     let (a, b) = (line_start + seg.start, line_start + seg.end);
+                    // Find matches on this row, under the selection.
+                    let from = opt.matches.partition_point(|m| m.1 <= a);
+                    for &(ms, me) in opt.matches[from..].iter().take_while(|m| m.0 < b) {
+                        let x0 = x_of(ms.max(a) - line_start);
+                        let x1 = x_of(me.min(b) - line_start);
+                        if x1 > x0 {
+                            let r = Rect::from_min_max(pos2(x0, y + 1.0), pos2(x1, y + lh - 1.0));
+                            painter.rect_filled(r, CornerRadius::same(2), c.fill_hover);
+                            painter.rect_stroke(
+                                r,
+                                CornerRadius::same(2),
+                                egui::Stroke::new(1.0, c.accent),
+                                egui::StrokeKind::Inside,
+                            );
+                        }
+                    }
                     if sel_start <= b && sel_end > a {
                         let from = sel_start.max(a) - line_start;
                         let to = sel_end.min(b) - line_start;
