@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=codix
+GenericName=Code editor
+GenericName[fr]=Éditeur de code
+Comment=Open a folder, edit its files and run a terminal in it
+Comment[fr]=Ouvrez un dossier, modifiez ses fichiers et lancez un terminal dedans
+Exec=codix %f
+Icon=codix
+Terminal=false
+Categories=Development;TextEditor;IDE;
+Keywords=code;editor;text;terminal;rust;python;éditeur;
+MimeType=inode/directory;text/plain;
+StartupWMClass=codix

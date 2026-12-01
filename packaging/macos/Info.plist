@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- codix.app metadata. build-dmg.sh replaces @VERSION@ with the version from Cargo.toml. -->
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key>
+  <string>codix</string>
+  <key>CFBundleDisplayName</key>
+  <string>codix</string>
+  <key>CFBundleIdentifier</key>
+  <string>io.github.org-helix.codix</string>
+  <key>CFBundleExecutable</key>
+  <string>codix</string>
+  <key>CFBundleIconFile</key>
+  <string>codix</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>CFBundleShortVersionString</key>
+  <string>@VERSION@</string>
+  <key>CFBundleVersion</key>
+  <string>@VERSION@</string>
+  <key>CFBundleDevelopmentRegion</key>
+  <string>fr</string>
+  <key>CFBundleLocalizations</key>
+  <array>
+    <string>fr</string>
+    <string>en</string>
+  </array>
+  <key>LSApplicationCategoryType</key>
+  <string>public.app-category.developer-tools</string>
+  <key>LSMinimumSystemVersion</key>
+  <string>11.0</string>
+  <key>NSHighResolutionCapable</key>
+  <true/>
+  <key>NSHumanReadableCopyright</key>
+  <string>Helix contributors</string>
+</dict>
+</plist>
