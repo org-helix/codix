@@ -104,7 +104,10 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                     ui.add_space(20.0);
                     let filter_hint = tr("Rechercher un réglage ou un raccourci", "Search settings and shortcuts");
                     let mut filter = std::mem::take(&mut app.settings_page.filter);
-                    controls::search(ui, &mut filter, filter_hint, width);
+                    let resp = controls::search(ui, &mut filter, filter_hint, width);
+                    if std::mem::take(&mut app.focus_page_search) {
+                        resp.request_focus();
+                    }
                     app.settings_page.filter = filter;
 
                     let filter = app.settings_page.filter.clone();
@@ -270,6 +273,9 @@ fn control(app: &mut App, ui: &mut Ui, key: Key) {
         }
         Key::FormatOnSave => {
             controls::switch(ui, &mut s.format_on_save, settings::info_of(key).title());
+        }
+        Key::AutoSave => {
+            controls::switch(ui, &mut s.auto_save, settings::info_of(key).title());
         }
         Key::RestoreFolder => {
             controls::switch(ui, &mut s.restore_folder, settings::info_of(key).title());

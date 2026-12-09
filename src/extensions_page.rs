@@ -52,12 +52,15 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                     header(app, ui, width);
                     ui.add_space(20.0);
                     let mut filter = std::mem::take(&mut app.ext_page.filter);
-                    controls::search(
+                    let resp = controls::search(
                         ui,
                         &mut filter,
                         tr("Rechercher une extension", "Search extensions"),
                         width,
                     );
+                    if std::mem::take(&mut app.focus_page_search) {
+                        resp.request_focus();
+                    }
                     app.ext_page.filter = filter;
                     ui.add_space(20.0);
 
@@ -367,8 +370,8 @@ fn details(app: &mut App, ui: &mut Ui) {
                 }
                 ui.add_space(6.0);
                 ui.label(RichText::new(tr(
-                    "Formater : Maj+Alt+F, ou à chaque enregistrement (Réglages › Fichiers).",
-                    "Format: Shift+Alt+F, or on every save (Settings › Files).",
+                    "Formater : Maj+Alt+F, ou à chaque Ctrl+S (Réglages › Fichiers).",
+                    "Format: Shift+Alt+F, or on every Ctrl+S (Settings › Files).",
                 )).size(12.0).color(c.muted));
             }
 

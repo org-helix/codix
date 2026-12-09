@@ -66,11 +66,14 @@ pub struct Document {
     pub words: (u64, Vec<String>),
     /// Syntax colours (lexer and cached line states).
     pub syntax: crate::syntax::Highlighter,
+    /// When the file was last modified on disk as codix read or wrote it.
+    disk_time: Option<std::time::SystemTime>,
 }
 
 impl Document {
     pub fn open(path: &Path) -> Result<Self, String> {
-        let size = fs::metadata(path).map_err(|e| e.to_string())?.len();
+        let meta = fs::metadata(path).map_err(|e| e.to_string())?;
+        let size = meta.len();
         if size > MAX_FILE_BYTES {
             return Err(crate::tf!(
                 "Fichier trop volumineux ({} Mo, maximum {} Mo)",
@@ -89,6 +92,7 @@ impl Document {
         doc.icon = icons::for_file(&doc.name);
         doc.language = crate::languages::of_path(path);
         doc.syntax = crate::syntax::Highlighter::new(doc.language);
+        doc.disk_time = meta.modified().ok();
         Ok(doc)
     }
 
@@ -148,6 +152,7 @@ impl Document {
             suggest: None,
             words: (u64::MAX, Vec::new()),
             syntax: crate::syntax::Highlighter::new(None),
+            disk_time: None,
         }
     }
 
@@ -192,7 +197,29 @@ impl Document {
         }
         fs::write(&self.path, self.to_bytes()).map_err(|e| e.to_string())?;
         self.history.mark_saved();
+        self.disk_time = fs::metadata(&self.path).and_then(|m| m.modified()).ok();
         Ok(())
+    }
+
+    /// Read the file again after another program changed it. Keeps the tab and the
+    /// cursor (clamped); the undo history starts over.
+    pub fn reload(&mut self) -> Result<(), String> {
+        let mut fresh = Self::open(&self.path)?;
+        let len = fresh.rope.len_chars();
+        fresh.sel = Selection {
+            anchor: self.sel.anchor.min(len),
+            head: self.sel.head.min(len),
+        };
+        fresh.serial = self.serial;
+        fresh.version = self.version + 1;
+        *self = fresh;
+        Ok(())
+    }
+
+    /// Another program changed (or removed) the file since codix read or wrote it.
+    pub fn changed_on_disk(&self) -> bool {
+        self.disk_time.is_some()
+            && fs::metadata(&self.path).and_then(|m| m.modified()).ok() != self.disk_time
     }
 
     // ── Geometry ───────────────────────────────────────────────────────────
@@ -689,6 +716,34 @@ mod tests {
         let d = doc("\u{feff}a\r\nb\r\n");
         assert_eq!(d.rope.to_string(), "a\nb\n");
         assert_eq!(d.to_bytes(), "\u{feff}a\r\nb\r\n".as_bytes());
+    }
+
+    #[test]
+    fn notices_changes_made_on_disk_by_others() {
+        let path = std::env::temp_dir().join(format!("codix-disk-{}.txt", std::process::id()));
+        fs::write(&path, "a").unwrap();
+        let mut d = Document::open(&path).unwrap();
+        assert!(!d.changed_on_disk());
+        // Some filesystems keep modification times to the second.
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        fs::write(&path, "b").unwrap();
+        assert!(d.changed_on_disk());
+        d.move_to(1, false);
+        d.reload().unwrap();
+        assert_eq!(d.rope.to_string(), "b");
+        assert_eq!(d.sel.head, 1, "the cursor stays where it was");
+        assert!(!d.is_dirty() && !d.changed_on_disk());
+        d.insert("c");
+        d.save().unwrap();
+        assert!(
+            !d.changed_on_disk(),
+            "our own save is not a change by others"
+        );
+        fs::remove_file(&path).unwrap();
+        assert!(
+            d.changed_on_disk(),
+            "a deleted file is not silently recreated"
+        );
     }
 
     #[test]

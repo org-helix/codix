@@ -32,6 +32,8 @@ pub struct Settings {
     pub animations: Option<bool>,
     /// Format a file (Formatting extension) each time it is saved.
     pub format_on_save: bool,
+    /// Save edited files a moment after typing stops, and when the window loses focus.
+    pub auto_save: bool,
     /// Show suggestions while typing (Suggestions extension); Ctrl+Space always works.
     pub suggest_while_typing: bool,
     /// Reopen the last folder at startup.
@@ -59,6 +61,7 @@ impl Default for Settings {
             caret_while_typing: false,
             animations: None,
             format_on_save: false,
+            auto_save: true,
             suggest_while_typing: true,
             restore_folder: true,
             shell: String::new(),
@@ -127,6 +130,7 @@ pub enum Key {
     Animations,
     Shell,
     FormatOnSave,
+    AutoSave,
     RestoreFolder,
     Keybindings,
 }
@@ -291,8 +295,17 @@ pub const ALL: &[Info] = &[
         Section::Files,
         ("Formater à l'enregistrement", "Format on save"),
         (
-            "Formate le fichier à chaque enregistrement (extension Formatage).",
-            "Formats the file each time it is saved (Formatting extension).",
+            "Formate le fichier quand vous l'enregistrez (Ctrl+S), pas à l'enregistrement automatique (extension Formatage).",
+            "Formats the file when you save it (Ctrl+S), not on auto save (Formatting extension).",
+        ),
+    ),
+    info(
+        Key::AutoSave,
+        Section::Files,
+        ("Enregistrement automatique", "Auto save"),
+        (
+            "Enregistre les fichiers modifiés une seconde après la dernière frappe, et quand la fenêtre perd le focus.",
+            "Saves edited files one second after you stop typing, and when the window loses focus.",
         ),
     ),
     info(
@@ -331,7 +344,7 @@ mod tests {
         for (i, k) in keys.iter().enumerate() {
             assert!(!keys[i + 1..].contains(k), "{k:?} described twice");
         }
-        assert_eq!(keys.len(), 17);
+        assert_eq!(keys.len(), 18);
     }
 
     #[test]
