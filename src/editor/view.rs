@@ -127,6 +127,9 @@ pub fn show(doc: &mut Document, ui: &mut Ui, id: Id, opt: &Options) {
             let resp = ui.interact(rect, id, Sense::click_and_drag());
             let origin = rect.min;
             let visible = Rect::from_min_size(origin + viewport.min.to_vec2(), viewport.size());
+            let row = viewport.min.y.max(0.0) / lh;
+            let (line, segment) = doc.rows.line_of(row as usize);
+            doc.top_line = line as f32 + if segment == 0 { row.fract() } else { 0.0 };
             let text_x = origin.x + text_left;
             let geo = Geometry {
                 font: font.clone(),

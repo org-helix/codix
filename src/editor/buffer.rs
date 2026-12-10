@@ -66,6 +66,10 @@ pub struct Document {
     pub words: (u64, Vec<String>),
     /// Syntax colours (lexer and cached line states).
     pub syntax: crate::syntax::Highlighter,
+    /// Markdown files: source, preview, or both.
+    pub preview: crate::markdown::View,
+    /// First source line on screen (with the fraction scrolled past), for the preview.
+    pub top_line: f32,
     /// When the file was last modified on disk as codix read or wrote it.
     disk_time: Option<std::time::SystemTime>,
 }
@@ -152,6 +156,8 @@ impl Document {
             suggest: None,
             words: (u64::MAX, Vec::new()),
             syntax: crate::syntax::Highlighter::new(None),
+            preview: Default::default(),
+            top_line: 0.0,
             disk_time: None,
         }
     }

@@ -246,6 +246,34 @@ impl App {
         theme::apply(ctx, dark);
     }
 
+    fn active_is_markdown(&self) -> bool {
+        self.editor
+            .active_doc()
+            .is_some_and(|d| d.language == Some("markdown"))
+    }
+
+    /// A link clicked in a Markdown preview: web links go to the browser, relative
+    /// paths open the file in codix.
+    fn follow_link(&mut self, ctx: &egui::Context, url: &str, from: &Path) {
+        if url.contains("://") || url.starts_with("mailto:") {
+            ctx.open_url(egui::OpenUrl::new_tab(url));
+            return;
+        }
+        let file = url.split('#').next().unwrap_or("");
+        if file.is_empty() {
+            return; // shortcut: anchors within the page do not scroll the preview yet.
+        }
+        let path = from.parent().unwrap_or(Path::new("")).join(file);
+        if path.is_file() {
+            self.open_file(&path);
+        } else {
+            self.notify(
+                tf!("Fichier introuvable : {file}", "File not found: {file}"),
+                true,
+            );
+        }
+    }
+
     fn focus_active(&mut self) {
         if let Some(doc) = self.editor.active_doc() {
             self.focus_next = Some(editor_id(&doc.path));
@@ -992,6 +1020,30 @@ impl App {
                 }
             }
             Command::ToggleWordWrap => self.settings.word_wrap = !self.settings.word_wrap,
+            Command::TogglePreview | Command::PreviewToSide => {
+                use crate::markdown::View;
+                let side = command == Command::PreviewToSide;
+                match self.editor.active_doc_mut() {
+                    Some(doc) if doc.language == Some("markdown") => {
+                        doc.preview = match (doc.preview, side) {
+                            (View::Side, true) | (View::Preview, false) => View::Source,
+                            (_, true) => View::Side,
+                            (_, false) => View::Preview,
+                        };
+                        if doc.preview != View::Preview {
+                            self.focus_active();
+                        }
+                    }
+                    Some(_) => self.notify(
+                        tr(
+                            "L'aperçu est réservé aux fichiers Markdown.",
+                            "The preview is for Markdown files only.",
+                        ),
+                        false,
+                    ),
+                    None => {}
+                }
+            }
             Command::ToggleTheme => self.set_dark(ctx, !self.dark),
             Command::ToggleAnimations => self.settings.animations = Some(!motion::enabled()),
             Command::ZoomIn => {
@@ -1146,6 +1198,7 @@ impl App {
         };
         let has_doc = self.editor.active_doc().is_some();
         let has_tab = !self.editor.tabs.is_empty();
+        let is_markdown = self.active_is_markdown();
 
         ui.menu_button(tr("Fichier", "File"), |ui| {
             item(ui, Command::NewFile, self.workspace.is_some(), &mut chosen);
@@ -1244,6 +1297,9 @@ impl App {
             {
                 chosen = Some(Command::ToggleTerminal);
             }
+            ui.separator();
+            item(ui, Command::TogglePreview, is_markdown, &mut chosen);
+            item(ui, Command::PreviewToSide, is_markdown, &mut chosen);
             ui.separator();
             let mut dark = self.dark;
             if ui
@@ -1404,7 +1460,46 @@ impl App {
 
         let bar = Rect::from_min_size(full.min, vec2(full.width(), TAB_BAR));
         ui.painter().rect_filled(bar, CornerRadius::ZERO, c.panel);
-        let tabs_rect = Rect::from_min_max(pos2(bar.left() + 6.0, bar.top() + 6.0), bar.max);
+        let mut tabs_rect = Rect::from_min_max(pos2(bar.left() + 6.0, bar.top() + 6.0), bar.max);
+        let mut preview_action = None;
+        if self.active_is_markdown() {
+            tabs_rect.max.x -= 72.0;
+            let view = self
+                .editor
+                .active_doc()
+                .map(|d| d.preview)
+                .unwrap_or_default();
+            let buttons = Rect::from_min_max(pos2(tabs_rect.right(), bar.top()), bar.max);
+            ui.scope_builder(
+                UiBuilder::new()
+                    .max_rect(buttons.shrink2(vec2(6.0, 0.0)))
+                    .layout(Layout::right_to_left(Align::Center)),
+                |ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    let side_tip = match view {
+                        crate::markdown::View::Side => {
+                            tr("Fermer l'aperçu à côté", "Close the side preview")
+                        }
+                        _ => tr("Afficher l'aperçu à côté", "Open preview to the side"),
+                    };
+                    let side_tip =
+                        format!("{side_tip} ({})", self.keymap.label(Command::PreviewToSide));
+                    if theme::icon_button(ui, Icon::Columns2, &side_tip).clicked() {
+                        preview_action = Some(Command::PreviewToSide);
+                    }
+                    let (glyph, tip) = match view {
+                        crate::markdown::View::Preview => {
+                            (Icon::Code, tr("Afficher la source", "Show the source"))
+                        }
+                        _ => (Icon::Eye, tr("Afficher l'aperçu", "Show the preview")),
+                    };
+                    let tip = format!("{tip} ({})", self.keymap.label(Command::TogglePreview));
+                    if theme::icon_button(ui, glyph, &tip).clicked() {
+                        preview_action = Some(Command::TogglePreview);
+                    }
+                },
+            );
+        }
         let action = ui
             .scope_builder(UiBuilder::new().max_rect(tabs_rect), |ui| {
                 tabs::show(&self.editor, ui)
@@ -1417,6 +1512,9 @@ impl App {
             }
             Some(TabAction::Close(i)) => self.request(Pending::CloseTab(i), &ctx),
             None => {}
+        }
+        if let Some(command) = preview_action {
+            self.run(command, &ctx);
         }
 
         let area = Rect::from_min_max(pos2(full.left(), bar.bottom()), full.max);
@@ -1446,6 +1544,7 @@ impl App {
                 let extensions = &self.extensions;
                 let find = &mut self.find;
                 let mut refocus = None;
+                let mut link = None;
                 if let Some(doc) = self.editor.active_doc_mut() {
                     let id = editor_id(&doc.path);
                     let mut area = area;
@@ -1468,12 +1567,49 @@ impl App {
                         suggest_now,
                         matches: find.matches(doc),
                     };
-                    ui.scope_builder(UiBuilder::new().max_rect(area), |ui| {
-                        view::show(doc, ui, id, &options)
-                    });
+                    use crate::markdown::View;
+                    let markdown = doc.language == Some("markdown") && !doc.hidden;
+                    let view = if markdown { doc.preview } else { View::Source };
+                    let (source, preview) = match view {
+                        View::Source => (Some(area), None),
+                        View::Preview => (None, Some(area)),
+                        View::Side => {
+                            let x = area.center().x;
+                            let (l, r) = (area.with_max_x(x), area.with_min_x(x));
+                            (Some(l), Some(r))
+                        }
+                    };
+                    if let Some(rect) = source {
+                        ui.scope_builder(UiBuilder::new().max_rect(rect), |ui| {
+                            view::show(doc, ui, id, &options)
+                        });
+                    }
+                    if let Some(rect) = preview {
+                        let preview_id = id.with("preview");
+                        let blocks = crate::markdown::cached(
+                            ui,
+                            preview_id,
+                            (doc.serial, doc.version),
+                            || doc.rope.to_string(),
+                        );
+                        let clicked = ui
+                            .scope_builder(UiBuilder::new().max_rect(rect), |ui| {
+                                let follow = (view == View::Side).then_some(doc.top_line);
+                                crate::markdown::show(ui, preview_id, &blocks, follow)
+                            })
+                            .inner;
+                        if view == View::Side {
+                            let stroke = egui::Stroke::new(1.0, c.hairline);
+                            ui.painter().vline(rect.left(), rect.y_range(), stroke);
+                        }
+                        link = clicked.map(|url| (url, doc.path.clone()));
+                    }
                 }
                 if refocus.is_some() {
                     self.focus_next = refocus;
+                }
+                if let Some((url, from)) = link {
+                    self.follow_link(&ctx, &url, &from);
                 }
             }
         }

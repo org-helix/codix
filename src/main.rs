@@ -11,6 +11,7 @@ mod findbar;
 mod i18n;
 mod icons;
 mod languages;
+mod markdown;
 mod motion;
 mod palette;
 mod search;
