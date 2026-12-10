@@ -451,7 +451,32 @@ mod tests {
         );
         settings.extensions.insert("codix.suggest".into(), true);
         let ext = Extensions::load_from(None, &settings);
-        for lang in ["python", "javascript", "java", "rust", "php", "c", "cpp"] {
+        for lang in [
+            "python",
+            "javascript",
+            "java",
+            "rust",
+            "php",
+            "c",
+            "cpp",
+            "go",
+            "shell",
+            "sql",
+            "yaml",
+            "compose",
+            "dockerfile",
+            "toml",
+            "makefile",
+            "html",
+            "css",
+            "scss",
+            "kotlin",
+            "csharp",
+            "ruby",
+            "lua",
+            "swift",
+            "powershell",
+        ] {
             assert!(!ext.completions(lang).is_empty(), "{lang}");
         }
     }

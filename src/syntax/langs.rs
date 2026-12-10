@@ -141,7 +141,7 @@ pub fn spec(id: &str) -> Option<&'static Spec> {
         "powershell" => &POWERSHELL,
         "sql" => &SQL,
         "json" => &JSON,
-        "yaml" => &YAML,
+        "yaml" | "compose" => &YAML,
         "toml" => &TOML,
         "makefile" => &MAKEFILE,
         "dockerfile" => &DOCKERFILE,
