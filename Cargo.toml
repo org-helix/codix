@@ -1,6 +1,6 @@
 [package]
 name = "codix"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 description = "A fast, minimal code editor: open a folder, edit its files, run a terminal in it."
 repository = "https://github.com/org-helix/codix"

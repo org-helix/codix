@@ -4,6 +4,7 @@ name: Release
 #   codix-windows-setup.exe   installer (current user, no admin rights)
 #   codix-macos.dmg           universal app (Apple Silicon and Intel)
 #   codix-linux.AppImage      single executable file (x86-64)
+#   codix-linux.deb           Debian/Ubuntu package (amd64), built from the same binary
 # The file names carry no version, so .../releases/latest/download/<name> always
 # points at the newest one (the website links there).
 #
@@ -69,6 +70,15 @@ jobs:
       - name: Linux AppImage
         if: runner.os == 'Linux'
         run: bash packaging/linux/build-appimage.sh
+      - name: Linux Debian package
+        if: runner.os == 'Linux'
+        run: bash packaging/linux/build-deb.sh
+      - uses: actions/upload-artifact@v7
+        if: runner.os == 'Linux'
+        with:
+          name: codix-linux.deb
+          path: dist/codix-linux.deb
+          if-no-files-found: error
 
       - uses: actions/upload-artifact@v7
         with:
