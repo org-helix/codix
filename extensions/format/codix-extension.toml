@@ -32,7 +32,7 @@ command = "black"
 args = ["--quiet", "-"]
 
 [[formatters]]
-languages = ["javascript", "typescript", "json", "css", "scss", "html", "markdown", "yaml", "vue", "svelte"]
+languages = ["javascript", "typescript", "json", "css", "scss", "html", "markdown", "yaml", "compose", "vue", "svelte"]
 command = "prettier"
 args = ["--stdin-filepath", "{file}"]
 

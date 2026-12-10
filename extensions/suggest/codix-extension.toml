@@ -11,8 +11,8 @@ name_fr = "Suggestions"
 version = "1.0.0"
 publisher = "Helix"
 icon = "sparkles"
-description = "Completion while typing for Python, JavaScript/TypeScript, Java, Rust, PHP and C/C++: keywords, built-ins, snippets and the file's own words. Ctrl+Space shows them at any time."
-description_fr = "Complétion pendant la frappe pour Python, JavaScript/TypeScript, Java, Rust, PHP et C/C++ : mots-clés, fonctions courantes, modèles de code et mots du fichier. Ctrl+Espace les affiche à tout moment."
+description = "Completion while typing for Python, JavaScript/TypeScript, Java, Kotlin, C#, Rust, Go, PHP, Ruby, Lua, Swift, C/C++, shell, PowerShell, SQL, HTML, CSS/SCSS, YAML, TOML, Makefile, Dockerfile and Docker Compose: keywords, built-ins, snippets and the file's own words. Ctrl+Space shows them at any time."
+description_fr = "Complétion pendant la frappe pour Python, JavaScript/TypeScript, Java, Kotlin, C#, Rust, Go, PHP, Ruby, Lua, Swift, C/C++, shell, PowerShell, SQL, HTML, CSS/SCSS, YAML, TOML, Makefile, Dockerfile et Docker Compose : mots-clés, fonctions courantes, modèles de code et mots du fichier. Ctrl+Espace les affiche à tout moment."
 
 # ── Python ──────────────────────────────────────────────────────────────────
 [[completions]]
@@ -234,3 +234,384 @@ body = "class ${1:Name} {\npublic:\n\t${1:Name}();\n\t~${1:Name}();\n\nprivate:\
 prefix = "cout"
 description = "std::cout"
 body = "std::cout << ${1} << std::endl;"
+
+# ── Go ──────────────────────────────────────────────────────────────────────
+[[completions]]
+languages = ["go"]
+keywords = ["break", "case", "chan", "const", "continue", "default", "defer", "else", "fallthrough", "for", "func", "go", "goto", "if", "import", "interface", "map", "package", "range", "return", "select", "struct", "switch", "type", "var", "nil", "true", "false", "iota"]
+builtins = ["append", "cap", "close", "copy", "delete", "len", "make", "new", "panic", "recover", "print", "println", "error", "string", "int", "int64", "uint8", "byte", "rune", "float64", "bool", "any", "fmt", "Println", "Printf", "Sprintf", "Errorf", "errors", "context", "Context", "strings", "strconv", "time", "os", "http", "json", "sync", "Mutex", "WaitGroup"]
+
+[[completions.snippets]]
+prefix = "func"
+description = "Function"
+body = "func ${1:name}(${2}) {\n\t${0}\n}"
+
+[[completions.snippets]]
+prefix = "main"
+description = "package main"
+body = "package main\n\nfunc main() {\n\t${0}\n}"
+
+[[completions.snippets]]
+prefix = "iferr"
+description = "if err != nil"
+body = "if err != nil {\n\treturn ${1:err}\n}"
+
+[[completions.snippets]]
+prefix = "for"
+description = "for … range"
+body = "for ${1:_}, ${2:v} := range ${3:items} {\n\t${0}\n}"
+
+[[completions.snippets]]
+prefix = "struct"
+description = "Struct"
+body = "type ${1:Name} struct {\n\t${0}\n}"
+
+# ── Shell ───────────────────────────────────────────────────────────────────
+[[completions]]
+languages = ["shell"]
+keywords = ["if", "then", "else", "elif", "fi", "for", "while", "until", "do", "done", "case", "esac", "in", "function", "return", "local", "export", "readonly", "declare", "shift", "break", "continue", "exit", "set", "unset", "source", "trap"]
+builtins = ["echo", "printf", "read", "test", "cd", "pwd", "ls", "cp", "mv", "rm", "mkdir", "cat", "grep", "sed", "awk", "find", "xargs", "sort", "uniq", "head", "tail", "wc", "cut", "tr", "curl", "chmod", "basename", "dirname", "command", "exec", "eval", "getopts", "HOME", "PATH", "PWD", "IFS"]
+
+[[completions.snippets]]
+prefix = "shebang"
+description = "#!/usr/bin/env bash"
+body = "#!/usr/bin/env bash\nset -euo pipefail\n\n${0}"
+
+[[completions.snippets]]
+prefix = "if"
+description = "if statement"
+body = "if [[ ${1:condition} ]]; then\n\t${0}\nfi"
+
+[[completions.snippets]]
+prefix = "for"
+description = "for loop"
+body = "for ${1:item} in ${2:\"$@\"}; do\n\t${0}\ndone"
+
+[[completions.snippets]]
+prefix = "function"
+description = "Function"
+body = "${1:name}() {\n\t${0}\n}"
+
+[[completions.snippets]]
+prefix = "case"
+description = "case statement"
+body = "case ${1:\"$1\"} in\n\t${2:pattern})\n\t\t${0}\n\t\t;;\nesac"
+
+# ── SQL ─────────────────────────────────────────────────────────────────────
+[[completions]]
+languages = ["sql"]
+keywords = ["SELECT", "FROM", "WHERE", "AND", "OR", "NOT", "IN", "IS", "NULL", "LIKE", "BETWEEN", "AS", "DISTINCT", "JOIN", "INNER", "LEFT", "RIGHT", "OUTER", "ON", "GROUP", "BY", "ORDER", "ASC", "DESC", "HAVING", "LIMIT", "OFFSET", "UNION", "INSERT", "INTO", "VALUES", "UPDATE", "SET", "DELETE", "CREATE", "TABLE", "INDEX", "VIEW", "ALTER", "DROP", "ADD", "COLUMN", "PRIMARY", "KEY", "FOREIGN", "REFERENCES", "UNIQUE", "DEFAULT", "CONSTRAINT", "EXISTS", "CASE", "WHEN", "THEN", "ELSE", "END", "WITH", "BEGIN", "COMMIT", "ROLLBACK"]
+builtins = ["COUNT", "SUM", "AVG", "MIN", "MAX", "COALESCE", "NULLIF", "CAST", "LOWER", "UPPER", "TRIM", "LENGTH", "SUBSTRING", "CONCAT", "NOW", "CURRENT_TIMESTAMP", "INTEGER", "BIGINT", "TEXT", "VARCHAR", "BOOLEAN", "DATE", "TIMESTAMP", "NUMERIC", "SERIAL"]
+
+[[completions.snippets]]
+prefix = "select"
+description = "SELECT … FROM … WHERE"
+body = "SELECT ${1:*}\nFROM ${2:table}\nWHERE ${0:condition};"
+
+[[completions.snippets]]
+prefix = "insert"
+description = "INSERT INTO"
+body = "INSERT INTO ${1:table} (${2:columns})\nVALUES (${0:values});"
+
+[[completions.snippets]]
+prefix = "create"
+description = "CREATE TABLE"
+body = "CREATE TABLE ${1:name} (\n\tid ${2:INTEGER} PRIMARY KEY,\n\t${0}\n);"
+
+# ── YAML (generic keys, GitHub Actions) ─────────────────────────────────────
+[[completions]]
+languages = ["yaml"]
+keywords = ["true", "false", "null"]
+builtins = ["name", "on", "push", "pull_request", "workflow_dispatch", "schedule", "cron", "branches", "tags", "paths", "permissions", "contents", "jobs", "runs-on", "ubuntu-latest", "macos-latest", "windows-latest", "steps", "uses", "with", "run", "env", "needs", "strategy", "matrix", "include", "exclude", "fail-fast", "if", "outputs", "secrets", "timeout-minutes", "continue-on-error", "working-directory", "shell", "concurrency", "services", "container", "version", "description"]
+
+[[completions.snippets]]
+prefix = "workflow"
+description = "GitHub Actions workflow"
+body = "name: ${1:CI}\n\non:\n\tpush:\n\t\tbranches: [${2:main}]\n\tpull_request:\n\njobs:\n\t${3:build}:\n\t\truns-on: ${4:ubuntu-latest}\n\t\tsteps:\n\t\t\t- uses: actions/checkout@v4\n\t\t\t- run: ${0}"
+
+[[completions.snippets]]
+prefix = "job"
+description = "Job"
+body = "${1:name}:\n\truns-on: ${2:ubuntu-latest}\n\tsteps:\n\t\t- uses: actions/checkout@v4\n\t\t- run: ${0}"
+
+[[completions.snippets]]
+prefix = "step"
+description = "Step"
+body = "- name: ${1:Step}\n\trun: ${0}"
+
+[[completions.snippets]]
+prefix = "matrix"
+description = "Matrix strategy"
+body = "strategy:\n\tmatrix:\n\t\t${1:os}: [${0}]"
+
+# ── Docker Compose ──────────────────────────────────────────────────────────
+[[completions]]
+languages = ["compose"]
+keywords = ["true", "false", "no", "always", "on-failure", "unless-stopped"]
+builtins = ["services", "image", "build", "context", "dockerfile", "args", "target", "ports", "volumes", "environment", "env_file", "depends_on", "condition", "service_healthy", "service_started", "restart", "networks", "command", "entrypoint", "healthcheck", "test", "interval", "timeout", "retries", "start_period", "labels", "deploy", "replicas", "resources", "limits", "reservations", "cpus", "memory", "profiles", "secrets", "configs", "working_dir", "user", "expose", "extra_hosts", "container_name", "hostname", "platform", "pull_policy", "logging", "driver", "external", "name", "tmpfs", "stdin_open", "tty", "init", "privileged", "cap_add", "cap_drop", "devices", "network_mode", "extends", "include"]
+
+[[completions.snippets]]
+prefix = "service"
+description = "Service"
+body = "${1:app}:\n\timage: ${2:image:latest}\n\trestart: ${3:unless-stopped}\n\tports:\n\t\t- \"${4:8080}:${5:80}\"\n\t${0}"
+
+[[completions.snippets]]
+prefix = "build"
+description = "Service built from a Dockerfile"
+body = "${1:app}:\n\tbuild:\n\t\tcontext: ${2:.}\n\t\tdockerfile: ${3:Dockerfile}\n\t${0}"
+
+[[completions.snippets]]
+prefix = "healthcheck"
+description = "Healthcheck"
+body = "healthcheck:\n\ttest: [\"CMD\", \"${1:curl}\", \"-f\", \"${2:http://localhost/}\"]\n\tinterval: ${3:30s}\n\ttimeout: ${4:5s}\n\tretries: ${0:3}"
+
+[[completions.snippets]]
+prefix = "ports"
+description = "Ports entry"
+body = "ports:\n\t- \"${1:8080}:${0:80}\""
+
+[[completions.snippets]]
+prefix = "volumes"
+description = "Volumes entry"
+body = "volumes:\n\t- ${1:./data}:${0:/data}"
+
+[[completions.snippets]]
+prefix = "depends"
+description = "depends_on with a healthy service"
+body = "depends_on:\n\t${1:db}:\n\t\tcondition: ${0:service_healthy}"
+
+# ── Dockerfile ──────────────────────────────────────────────────────────────
+[[completions]]
+languages = ["dockerfile"]
+keywords = ["FROM", "RUN", "CMD", "COPY", "ADD", "ENV", "ARG", "WORKDIR", "EXPOSE", "ENTRYPOINT", "LABEL", "USER", "VOLUME", "HEALTHCHECK", "SHELL", "STOPSIGNAL", "ONBUILD", "AS", "NONE"]
+builtins = ["apt-get", "install", "update", "apk", "--no-cache", "--from", "--chown", "--chmod", "--mount", "--platform", "--interval", "--timeout", "--retries", "--start-period", "--no-install-recommends", "curl", "wget", "alpine", "debian", "ubuntu", "scratch", "node", "python", "golang", "rust", "nginx"]
+
+[[completions.snippets]]
+prefix = "multistage"
+description = "Multi-stage build"
+body = "FROM ${1:golang:1.23} AS build\nWORKDIR /src\nCOPY . .\nRUN ${2:go build -o /out/app .}\n\nFROM ${3:debian:stable-slim}\nCOPY --from=build /out/app /usr/local/bin/app\nENTRYPOINT [\"app\"]${0}"
+
+[[completions.snippets]]
+prefix = "apt"
+description = "apt-get install with cleanup"
+body = "RUN apt-get update \\\n\t&& apt-get install -y --no-install-recommends ${1:ca-certificates} \\\n\t&& rm -rf /var/lib/apt/lists/*${0}"
+
+[[completions.snippets]]
+prefix = "healthcheck"
+description = "HEALTHCHECK"
+body = "HEALTHCHECK --interval=${1:30s} --timeout=${2:5s} --retries=${3:3} \\\n\tCMD ${0:curl -f http://localhost/ || exit 1}"
+
+[[completions.snippets]]
+prefix = "user"
+description = "Unprivileged user"
+body = "RUN useradd --create-home ${1:app}\nUSER ${1:app}${0}"
+
+# ── TOML ────────────────────────────────────────────────────────────────────
+[[completions]]
+languages = ["toml"]
+keywords = ["true", "false"]
+builtins = ["package", "name", "version", "edition", "authors", "description", "license", "repository", "readme", "dependencies", "dev-dependencies", "build-dependencies", "features", "default", "optional", "workspace", "members", "profile", "release", "lto", "opt-level", "project", "requires-python", "tool", "build-system", "requires", "build-backend"]
+
+[[completions.snippets]]
+prefix = "dep"
+description = "Dependency with features"
+body = "${1:name} = { version = \"${2:1}\", features = [${0}] }"
+
+[[completions.snippets]]
+prefix = "table"
+description = "Table"
+body = "[${1:section}]\n${0}"
+
+# ── Makefile ────────────────────────────────────────────────────────────────
+[[completions]]
+languages = ["makefile"]
+keywords = ["ifeq", "ifneq", "ifdef", "ifndef", "else", "endif", "include", "define", "endef", "export", "override", ".PHONY", ".DEFAULT_GOAL"]
+builtins = ["wildcard", "patsubst", "subst", "shell", "foreach", "filter", "notdir", "basename", "addprefix", "addsuffix", "dir", "CC", "CFLAGS", "LDFLAGS", "MAKE", "all", "clean", "install", "test", "build"]
+
+[[completions.snippets]]
+prefix = "rule"
+description = "Rule"
+body = "${1:target}: ${2:prerequisites}\n\t${0}"
+
+[[completions.snippets]]
+prefix = "phony"
+description = ".PHONY target"
+body = ".PHONY: ${1:name}\n${1:name}:\n\t${0}"
+
+# ── HTML ────────────────────────────────────────────────────────────────────
+[[completions]]
+languages = ["html"]
+keywords = ["html", "head", "body", "title", "meta", "link", "script", "style", "div", "span", "p", "a", "img", "ul", "ol", "li", "table", "thead", "tbody", "tr", "th", "td", "form", "input", "button", "label", "select", "option", "textarea", "header", "footer", "main", "nav", "section", "article", "aside", "h1", "h2", "h3", "br", "hr", "template"]
+builtins = ["class", "id", "href", "src", "alt", "type", "name", "value", "placeholder", "rel", "charset", "content", "width", "height", "disabled", "required", "action", "method", "target", "lang", "viewport", "stylesheet"]
+
+[[completions.snippets]]
+prefix = "html5"
+description = "HTML5 page"
+body = "<!DOCTYPE html>\n<html lang=\"${1:en}\">\n<head>\n\t<meta charset=\"utf-8\">\n\t<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\t<title>${2:Title}</title>\n</head>\n<body>\n\t${0}\n</body>\n</html>"
+
+[[completions.snippets]]
+prefix = "link"
+description = "Stylesheet link"
+body = "<link rel=\"stylesheet\" href=\"${1:style.css}\">${0}"
+
+[[completions.snippets]]
+prefix = "script"
+description = "Script"
+body = "<script src=\"${1:main.js}\"></script>${0}"
+
+# ── CSS / SCSS ──────────────────────────────────────────────────────────────
+[[completions]]
+languages = ["css", "scss"]
+keywords = ["important", "inherit", "initial", "none", "auto", "block", "inline", "inline-block", "flex", "grid", "absolute", "relative", "fixed", "sticky", "hidden", "solid", "center", "transparent", "media", "keyframes", "import", "root"]
+builtins = ["display", "position", "top", "right", "bottom", "left", "width", "height", "max-width", "min-height", "margin", "padding", "border", "border-radius", "box-sizing", "color", "background", "background-color", "font-family", "font-size", "font-weight", "line-height", "text-align", "overflow", "opacity", "z-index", "cursor", "transition", "transform", "box-shadow", "justify-content", "align-items", "flex-direction", "gap", "grid-template-columns", "var", "calc", "rgba"]
+
+[[completions.snippets]]
+prefix = "media"
+description = "@media query"
+body = "@media (max-width: ${1:768px}) {\n\t${0}\n}"
+
+[[completions.snippets]]
+prefix = "flex"
+description = "Flex container"
+body = "display: flex;\nalign-items: ${1:center};\njustify-content: ${2:center};${0}"
+
+[[completions]]
+languages = ["scss"]
+keywords = ["mixin", "include", "extend", "use", "forward", "if", "else", "each", "for", "function", "return"]
+builtins = []
+
+[[completions.snippets]]
+prefix = "mixin"
+description = "@mixin"
+body = "@mixin ${1:name}(${2}) {\n\t${0}\n}"
+
+# ── Kotlin ──────────────────────────────────────────────────────────────────
+[[completions]]
+languages = ["kotlin"]
+keywords = ["fun", "val", "var", "class", "data", "object", "interface", "enum", "sealed", "open", "abstract", "override", "private", "protected", "internal", "public", "companion", "if", "else", "when", "for", "while", "do", "return", "break", "continue", "in", "is", "as", "null", "true", "false", "this", "super", "try", "catch", "finally", "throw", "import", "package", "suspend", "lateinit", "by", "lazy"]
+builtins = ["println", "print", "listOf", "mutableListOf", "mapOf", "mutableMapOf", "setOf", "arrayOf", "String", "Int", "Long", "Double", "Boolean", "Unit", "Any", "List", "Map", "let", "apply", "also", "run", "with", "require", "check", "error", "forEach", "filter", "map", "launch", "async"]
+
+[[completions.snippets]]
+prefix = "fun"
+description = "Function"
+body = "fun ${1:name}(${2}) {\n\t${0}\n}"
+
+[[completions.snippets]]
+prefix = "main"
+description = "fun main"
+body = "fun main() {\n\t${0}\n}"
+
+[[completions.snippets]]
+prefix = "data"
+description = "Data class"
+body = "data class ${1:Name}(${0})"
+
+# ── C# ──────────────────────────────────────────────────────────────────────
+[[completions]]
+languages = ["csharp"]
+keywords = ["abstract", "as", "async", "await", "base", "bool", "break", "case", "catch", "class", "const", "continue", "decimal", "default", "do", "double", "else", "enum", "false", "finally", "float", "for", "foreach", "if", "in", "int", "interface", "internal", "is", "long", "namespace", "new", "null", "object", "out", "override", "private", "protected", "public", "readonly", "record", "ref", "return", "sealed", "static", "string", "struct", "switch", "this", "throw", "true", "try", "using", "var", "virtual", "void", "while", "get", "set"]
+builtins = ["Console", "WriteLine", "ReadLine", "Task", "List", "Dictionary", "IEnumerable", "String", "Math", "Exception", "ArgumentException", "DateTime", "Guid", "Linq", "Select", "Where", "ToList", "FirstOrDefault", "Any", "Count", "nameof"]
+
+[[completions.snippets]]
+prefix = "class"
+description = "Class"
+body = "public class ${1:Name}\n{\n\t${0}\n}"
+
+[[completions.snippets]]
+prefix = "prop"
+description = "Property"
+body = "public ${1:string} ${2:Name} { get; set; }${0}"
+
+[[completions.snippets]]
+prefix = "foreach"
+description = "foreach loop"
+body = "foreach (var ${1:item} in ${2:items})\n{\n\t${0}\n}"
+
+[[completions.snippets]]
+prefix = "cw"
+description = "Console.WriteLine"
+body = "Console.WriteLine(${1});"
+
+# ── Ruby ────────────────────────────────────────────────────────────────────
+[[completions]]
+languages = ["ruby"]
+keywords = ["def", "end", "class", "module", "if", "elsif", "else", "unless", "case", "when", "while", "until", "for", "in", "do", "begin", "rescue", "ensure", "raise", "return", "yield", "self", "nil", "true", "false", "and", "or", "not", "require", "require_relative", "attr_reader", "attr_writer", "attr_accessor", "private", "protected", "public"]
+builtins = ["puts", "print", "p", "each", "map", "select", "reject", "reduce", "each_with_index", "include?", "empty?", "nil?", "to_s", "to_i", "to_a", "length", "size", "new", "initialize", "Hash", "Array", "String", "Integer", "StandardError"]
+
+[[completions.snippets]]
+prefix = "def"
+description = "Method"
+body = "def ${1:name}${2}\n\t${0}\nend"
+
+[[completions.snippets]]
+prefix = "class"
+description = "Class"
+body = "class ${1:Name}\n\tdef initialize(${2})\n\t\t${0}\n\tend\nend"
+
+[[completions.snippets]]
+prefix = "each"
+description = "each block"
+body = "${1:items}.each do |${2:item}|\n\t${0}\nend"
+
+# ── Lua ─────────────────────────────────────────────────────────────────────
+[[completions]]
+languages = ["lua"]
+keywords = ["and", "break", "do", "else", "elseif", "end", "false", "for", "function", "goto", "if", "in", "local", "nil", "not", "or", "repeat", "return", "then", "true", "until", "while"]
+builtins = ["print", "pairs", "ipairs", "type", "tostring", "tonumber", "require", "pcall", "error", "assert", "select", "setmetatable", "getmetatable", "table", "insert", "remove", "concat", "string", "format", "math", "os", "io"]
+
+[[completions.snippets]]
+prefix = "function"
+description = "Function"
+body = "local function ${1:name}(${2})\n\t${0}\nend"
+
+[[completions.snippets]]
+prefix = "for"
+description = "for … in pairs"
+body = "for ${1:k}, ${2:v} in pairs(${3:t}) do\n\t${0}\nend"
+
+[[completions.snippets]]
+prefix = "if"
+description = "if statement"
+body = "if ${1:condition} then\n\t${0}\nend"
+
+# ── Swift ───────────────────────────────────────────────────────────────────
+[[completions]]
+languages = ["swift"]
+keywords = ["func", "let", "var", "class", "struct", "enum", "protocol", "extension", "init", "deinit", "self", "Self", "super", "if", "else", "guard", "switch", "case", "default", "for", "in", "while", "repeat", "return", "break", "continue", "throw", "throws", "try", "catch", "do", "import", "public", "private", "internal", "fileprivate", "static", "override", "final", "mutating", "async", "await", "nil", "true", "false", "some", "any"]
+builtins = ["print", "String", "Int", "Double", "Bool", "Array", "Dictionary", "Set", "Optional", "Error", "map", "filter", "reduce", "forEach", "count", "isEmpty", "append", "DispatchQueue", "Task", "View", "State", "Binding", "body"]
+
+[[completions.snippets]]
+prefix = "func"
+description = "Function"
+body = "func ${1:name}(${2}) {\n\t${0}\n}"
+
+[[completions.snippets]]
+prefix = "guard"
+description = "guard let"
+body = "guard let ${1:value} = ${2:optional} else {\n\t${0:return}\n}"
+
+[[completions.snippets]]
+prefix = "struct"
+description = "Struct"
+body = "struct ${1:Name} {\n\t${0}\n}"
+
+# ── PowerShell ──────────────────────────────────────────────────────────────
+[[completions]]
+languages = ["powershell"]
+keywords = ["function", "param", "begin", "process", "end", "if", "elseif", "else", "switch", "foreach", "for", "while", "do", "until", "return", "break", "continue", "try", "catch", "finally", "throw", "in", "$true", "$false", "$null", "$_", "$PSScriptRoot"]
+builtins = ["Write-Host", "Write-Output", "Write-Error", "Get-ChildItem", "Get-Content", "Set-Content", "Get-Item", "Test-Path", "New-Item", "Remove-Item", "Copy-Item", "Move-Item", "Join-Path", "Select-Object", "Where-Object", "ForEach-Object", "Sort-Object", "Invoke-WebRequest", "Invoke-RestMethod", "Start-Process", "CmdletBinding", "Parameter", "Mandatory"]
+
+[[completions.snippets]]
+prefix = "function"
+description = "Advanced function"
+body = "function ${1:Verb-Noun} {\n\t[CmdletBinding()]\n\tparam(\n\t\t[Parameter(Mandatory)]\n\t\t[string]$${2:Name}\n\t)\n\t${0}\n}"
+
+[[completions.snippets]]
+prefix = "foreach"
+description = "foreach loop"
+body = "foreach ($${1:item} in $${2:items}) {\n\t${0}\n}"
+
+[[completions.snippets]]
+prefix = "try"
+description = "try / catch"
+body = "try {\n\t${1}\n} catch {\n\t${0:Write-Error $_}\n}"

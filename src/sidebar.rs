@@ -38,6 +38,14 @@ pub enum Action {
     /// Create a file or a folder in this folder (absolute path).
     NewFile(PathBuf),
     NewFolder(PathBuf),
+    /// The name typed in the tree for a new entry. `retry`: on error, keep the field
+    /// open (Enter), rather than dropping it (the field lost the keyboard to a click).
+    Create {
+        dir: PathBuf,
+        name: String,
+        folder: bool,
+        retry: bool,
+    },
     Rename(PathBuf),
     Delete(PathBuf),
 }
@@ -55,6 +63,18 @@ pub struct Sidebar {
     unfold: Option<(PathBuf, Option<f64>)>,
     /// Where the dragged panel would land (kept while the preview fades out).
     preview: Option<Rect>,
+    /// A new file or folder being named in the tree.
+    pub creating: Option<Creating>,
+}
+
+/// The row being typed in the tree for a new entry, VS Code style.
+pub struct Creating {
+    /// Folder it goes into, relative to the root ("" for the root).
+    pub dir: PathBuf,
+    pub folder: bool,
+    pub name: String,
+    /// Give the field the keyboard on the next frame.
+    pub focus: bool,
 }
 
 impl Sidebar {
@@ -68,7 +88,26 @@ impl Sidebar {
             last_selected: None,
             unfold: None,
             preview: None,
+            creating: None,
         }
+    }
+
+    /// Show an empty, focused row under `dir` (absolute) to type the new entry's name.
+    pub fn start_create(&mut self, ws: &mut Workspace, dir: &std::path::Path, folder: bool) {
+        let rel = dir.strip_prefix(&ws.root).unwrap_or(dir).to_path_buf();
+        if !rel.as_os_str().is_empty() {
+            ws.set_expanded(&rel, true);
+            self.note_unfold(ws, &rel);
+            ws.selected = Some(rel.clone());
+            self.reveal = true;
+        }
+        self.visible = true;
+        self.creating = Some(Creating {
+            dir: rel,
+            folder,
+            name: String::new(),
+            focus: true,
+        });
     }
 
     /// Animate the rows of `rel` in, if that folder is now open.
@@ -281,11 +320,36 @@ impl Sidebar {
     fn tree(&mut self, ws: &mut Workspace, ui: &mut Ui, rect: Rect, actions: &mut Vec<Action>) {
         let c = pal();
         let id = focus_id();
-        // The whole tree takes the keyboard focus when clicked.
+        // A click in the empty space under the files clears the selection (new entries then
+        // go to the root) and gives the keyboard back; a double click creates a file there, a
+        // right click offers the choices.
         let background = ui.interact(rect, id, Sense::click());
         if background.clicked() {
-            background.request_focus();
+            ws.selected = None;
+            background.surrender_focus();
         }
+        if background.double_clicked() {
+            actions.push(Action::NewFile(ws.root.clone()));
+        }
+        background.context_menu(|ui| {
+            ws.selected = None;
+            if ui.button(tr("Nouveau fichier…", "New file…")).clicked() {
+                actions.push(Action::NewFile(ws.root.clone()));
+            }
+            if ui.button(tr("Nouveau dossier…", "New folder…")).clicked() {
+                actions.push(Action::NewFolder(ws.root.clone()));
+            }
+            ui.separator();
+            if ui
+                .button(tr("Ouvrir un terminal ici", "Open a terminal here"))
+                .clicked()
+            {
+                actions.push(Action::TerminalHere(ws.root.clone()));
+            }
+            if ui.button(tr("Actualiser", "Refresh")).clicked() {
+                ws.refresh();
+            }
+        });
         let focused = ui.memory(|m| m.has_focus(id));
         if focused {
             ui.memory_mut(|m| {
@@ -329,11 +393,24 @@ impl Sidebar {
             }
         }
 
+        // The row to type a new entry's name in: first in its folder (index, depth).
+        let creating_at = self.creating.as_ref().and_then(|new| {
+            if new.dir.as_os_str().is_empty() {
+                Some((0, 0))
+            } else {
+                let i = ws.row_index(&new.dir)?;
+                Some((i + 1, ws.rows()[i].depth + 1))
+            }
+        });
+        if creating_at.is_none() {
+            self.creating = None; // its folder went away
+        }
+
         let selected = ws.selected.clone();
         let root = ws.root.clone();
         let mut clicked: Option<(PathBuf, bool)> = None;
         let rows = ws.rows();
-        let count = rows.len();
+        let count = rows.len() + usize::from(creating_at.is_some());
         let ctx = ui.ctx().clone();
 
         // The selection highlight glides from row to row when the selection moves, and
@@ -345,7 +422,12 @@ impl Sidebar {
         let highlight_id = Id::unique("codix-tree-highlight");
         let highlight = selected_index.map(|i| {
             let snap = !moved || self.last_selected.is_none();
-            motion::glide(&ctx, highlight_id, i as f32, motion::FAST, snap)
+            let at = motion::glide(&ctx, highlight_id, i as f32, motion::FAST, snap);
+            // Rows below the new entry's row move down by one.
+            match creating_at {
+                Some((k, _)) if at >= k as f32 - 0.5 => at + 1.0,
+                _ => at,
+            }
         });
         self.last_selected = selected.clone();
         let focus_fill = motion::fade(&ctx, id.with("focus"), focused, motion::FAST);
@@ -390,7 +472,14 @@ impl Sidebar {
                     );
                 }
             }
-            for row in &rows[range] {
+            for v in range {
+                if let Some((at, depth)) = creating_at
+                    && v == at
+                {
+                    self.create_row(ui, width, depth, &root, actions);
+                    continue;
+                }
+                let row = &rows[v - usize::from(creating_at.is_some_and(|(at, _)| v > at))];
                 let (r, resp) = ui.allocate_exact_size(vec2(width, ROW_HEIGHT), Sense::click());
                 let is_selected = selected.as_ref() == Some(&row.rel);
                 let mut p = ui.painter().clone();
@@ -519,6 +608,84 @@ impl Sidebar {
                 self.note_unfold(ws, &rel);
             } else {
                 actions.push(Action::Open(ws.abs(&rel)));
+            }
+        }
+    }
+
+    /// The new entry's row: its icon follows the typed name. Enter creates, Escape cancels;
+    /// a click elsewhere creates when a name was typed, else cancels.
+    fn create_row(
+        &mut self,
+        ui: &mut Ui,
+        width: f32,
+        depth: u16,
+        root: &std::path::Path,
+        actions: &mut Vec<Action>,
+    ) {
+        let c = pal();
+        let Some(new) = &mut self.creating else {
+            return;
+        };
+        let (r, _) = ui.allocate_exact_size(vec2(width, ROW_HEIGHT), Sense::hover());
+        let p = ui.painter();
+        // Same box as the selection highlight, text where the other names are: the row
+        // looks like the file it will become, with a ring while it is being typed.
+        let row_rect = r.shrink2(vec2(6.0, 1.0));
+        p.rect_filled(row_rect, CornerRadius::same(8), c.selected);
+        p.rect_stroke(
+            row_rect,
+            CornerRadius::same(8),
+            Stroke::new(1.0, c.ring),
+            StrokeKind::Inside,
+        );
+        let mut x = r.left() + 14.0;
+        for _ in 0..depth {
+            p.vline(x + 5.0, r.y_range(), Stroke::new(1.0, c.hairline));
+            x += INDENT;
+        }
+        x += 14.0;
+        let icon = if new.folder {
+            crate::icons::for_folder(&new.name)
+        } else {
+            crate::icons::for_file(&new.name)
+        };
+        p.text(
+            pos2(x + 8.0, r.center().y),
+            Align2::CENTER_CENTER,
+            icon.glyph(false).unicode(),
+            FontId::new(16.0, theme::icons()),
+            icon.color(),
+        );
+        x += 22.0;
+        let field = Rect::from_min_max(
+            pos2(x, r.center().y - 8.0),
+            pos2(row_rect.right() - 8.0, r.center().y + 8.0),
+        );
+        let resp = ui.put(
+            field,
+            egui::TextEdit::singleline(&mut new.name)
+                .id(Id::unique("codix-tree-new"))
+                .font(FontId::new(13.0, egui::FontFamily::Proportional))
+                .text_color(c.text)
+                .frame(egui::Frame::NONE)
+                .margin(vec2(0.0, 0.0))
+                .min_size(vec2(0.0, 16.0)),
+        );
+        if std::mem::take(&mut new.focus) {
+            resp.request_focus();
+        }
+        if resp.lost_focus() {
+            let (enter, escape) =
+                ui.input(|i| (i.key_pressed(Key::Enter), i.key_pressed(Key::Escape)));
+            if escape || new.name.trim().is_empty() {
+                self.creating = None;
+            } else {
+                actions.push(Action::Create {
+                    dir: root.join(&new.dir),
+                    name: new.name.clone(),
+                    folder: new.folder,
+                    retry: enter,
+                });
             }
         }
     }

@@ -100,7 +100,22 @@ pub struct App {
     last_title: String,
     /// Give the keyboard focus to this widget on the next frame.
     focus_next: Option<Id>,
+    /// Put the cursor in the search field of the Settings or Extensions page.
+    pub focus_page_search: bool,
+    /// Auto save: the edits last seen (sum of dirty versions) and when to save them.
+    auto_save: (u64, Option<f64>),
     now: f64,
+}
+
+/// A name typed in the new / rename prompt. `nested` allows `folder/name`, never `..`
+/// nor an absolute path: the file stays inside the folder it is created in.
+fn valid_name(name: &str, nested: bool) -> bool {
+    let name = name.trim();
+    if !nested && name.contains(['/', '\\']) {
+        return false;
+    }
+    name.split(['/', '\\'])
+        .all(|part| !part.trim().is_empty() && part != "." && part != "..")
 }
 
 pub fn editor_id(path: &Path) -> Id {
@@ -158,6 +173,8 @@ impl App {
             suggest_now: false,
             allow_close: false,
             last_title: String::new(),
+            auto_save: (0, None),
+            focus_page_search: false,
             focus_next: None,
             now: 0.0,
         };
@@ -227,6 +244,34 @@ impl App {
     pub fn set_dark(&mut self, ctx: &egui::Context, dark: bool) {
         self.dark = dark;
         theme::apply(ctx, dark);
+    }
+
+    fn active_is_markdown(&self) -> bool {
+        self.editor
+            .active_doc()
+            .is_some_and(|d| d.language == Some("markdown"))
+    }
+
+    /// A link clicked in a Markdown preview: web links go to the browser, relative
+    /// paths open the file in codix.
+    fn follow_link(&mut self, ctx: &egui::Context, url: &str, from: &Path) {
+        if url.contains("://") || url.starts_with("mailto:") {
+            ctx.open_url(egui::OpenUrl::new_tab(url));
+            return;
+        }
+        let file = url.split('#').next().unwrap_or("");
+        if file.is_empty() {
+            return; // shortcut: anchors within the page do not scroll the preview yet.
+        }
+        let path = from.parent().unwrap_or(Path::new("")).join(file);
+        if path.is_file() {
+            self.open_file(&path);
+        } else {
+            self.notify(
+                tf!("Fichier introuvable : {file}", "File not found: {file}"),
+                true,
+            );
+        }
     }
 
     fn focus_active(&mut self) {
@@ -360,16 +405,21 @@ impl App {
 
     /// Run what the prompt asked for. Returns an error to show, or None when done.
     fn apply_prompt(&mut self, prompt: &Prompt) -> Result<(), String> {
-        let check = |name: &str| -> Result<(), String> {
-            let name = name.trim();
-            if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\\']) {
+        let check = |name: &str, nested: bool| -> Result<(), String> {
+            if valid_name(name, nested) {
+                Ok(())
+            } else if nested {
+                Err(tr(
+                    "Saisissez un nom, ou dossier/nom.",
+                    "Type a name, or folder/name.",
+                )
+                .to_owned())
+            } else {
                 Err(tr(
                     "Saisissez un nom, sans / ni \\.",
                     "Type a name, without / or \\.",
                 )
                 .to_owned())
-            } else {
-                Ok(())
             }
         };
         let exists = |p: &Path| {
@@ -378,7 +428,7 @@ impl App {
         };
         match prompt {
             Prompt::NewFile { dir, name } => {
-                check(name)?;
+                check(name, true)?;
                 let path = dir.join(name.trim());
                 if path.exists() {
                     return Err(exists(&path));
@@ -391,7 +441,7 @@ impl App {
                 self.open_file(&path);
             }
             Prompt::NewFolder { dir, name } => {
-                check(name)?;
+                check(name, true)?;
                 let path = dir.join(name.trim());
                 if path.exists() {
                     return Err(exists(&path));
@@ -400,14 +450,16 @@ impl App {
                 self.refresh_tree();
             }
             Prompt::Rename { path, name } => {
-                check(name)?;
+                check(name, false)?;
                 let to = path.with_file_name(name.trim());
                 if to == *path {
                     return Ok(());
                 }
-                // A case-only rename is the same file on Windows and macOS.
-                let same =
-                    to.to_string_lossy().to_lowercase() == path.to_string_lossy().to_lowercase();
+                // A case-only rename is the same file on Windows and macOS, but two files on
+                // Linux: only let it through when both names lead to the same file.
+                let same = to.to_string_lossy().to_lowercase()
+                    == path.to_string_lossy().to_lowercase()
+                    && std::fs::canonicalize(&to).ok() == std::fs::canonicalize(path).ok();
                 if to.exists() && !same {
                     return Err(exists(&to));
                 }
@@ -450,6 +502,13 @@ impl App {
         Ok(())
     }
 
+    /// Name a new file or folder in a row of the tree (see `Sidebar::start_create`).
+    fn start_create(&mut self, dir: &Path, folder: bool) {
+        if let Some(ws) = &mut self.workspace {
+            self.sidebar.start_create(ws, dir, folder);
+        }
+    }
+
     fn refresh_tree(&mut self) {
         if let Some(ws) = &mut self.workspace {
             ws.refresh();
@@ -466,6 +525,12 @@ impl App {
         let id = Id::unique("codix-prompt");
         egui::Modal::new(id).show(ctx, |ui| {
             ui.set_width(380.0);
+            let renaming = matches!(prompt, Prompt::Rename { .. });
+            let hint = if renaming {
+                tr("nouveau nom", "new name")
+            } else {
+                tr("nom, ou dossier/nom", "name, or folder/name")
+            };
             let (title, field) = match &mut prompt {
                 Prompt::NewFile { name, .. } => (tr("Nouveau fichier", "New file"), Some(name)),
                 Prompt::NewFolder { name, .. } => (tr("Nouveau dossier", "New folder"), Some(name)),
@@ -478,14 +543,31 @@ impl App {
                 Some(name) => {
                     let resp = ui.add(
                         egui::TextEdit::singleline(name)
-                            .hint_text(tr("nom, ou dossier/nom", "name, or folder/name"))
+                            .hint_text(hint)
                             .desired_width(f32::INFINITY),
                     );
-                    if ui.memory(|m| m.focused().is_none()) {
-                        resp.request_focus();
-                    }
+                    // Enter in the field (not an Enter that opened the prompt this frame).
                     if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
                         done = true;
+                    }
+                    // The only field of the modal: it keeps the keyboard, even when the tree
+                    // or the editor had it when the prompt opened.
+                    if !resp.has_focus() {
+                        resp.request_focus();
+                        // Rename: select the name without its extension, ready to retype.
+                        if renaming
+                            && let Some(mut state) =
+                                egui::text_edit::TextEditState::load(ui.ctx(), resp.id)
+                        {
+                            let stem = name.rfind('.').filter(|&i| i > 0).unwrap_or(name.len());
+                            state
+                                .cursor
+                                .set_char_range(Some(egui::text::CCursorRange::two(
+                                    egui::text::CCursor::new(0),
+                                    egui::text::CCursor::new(name[..stem].chars().count()),
+                                )));
+                            state.store(ui.ctx(), resp.id);
+                        }
                     }
                 }
                 None => {
@@ -541,6 +623,85 @@ impl App {
             self.start_format(ctx, serial, true, false);
         } else {
             self.save_serials(&[serial]);
+        }
+    }
+
+    /// Open files changed by another program (git, a formatter…) show the new text, unless
+    /// they have edits of their own: those are kept, and auto-save will not overwrite.
+    fn reload_changed(&mut self) {
+        let mut failed = None;
+        for doc in self.editor.docs_mut() {
+            // A deleted file stays open with its text: closing it would lose it.
+            if !doc.is_dirty()
+                && doc.path.exists()
+                && doc.changed_on_disk()
+                && let Err(err) = doc.reload()
+            {
+                let name = &doc.name;
+                failed = Some(tf!(
+                    "Impossible de relire {name} : {err}",
+                    "Cannot reload {name}: {err}"
+                ));
+            }
+        }
+        if let Some(text) = failed {
+            self.notify(text, true);
+        }
+    }
+
+    /// Save edited files once typing has paused for a second, or when the window loses focus.
+    /// No formatting here: it would move the text under the cursor while typing.
+    fn auto_save(&mut self, ctx: &egui::Context) {
+        const DELAY: f64 = 1.0;
+        if !self.settings.auto_save {
+            return;
+        }
+        let edits = self
+            .editor
+            .docs()
+            .filter(|d| d.is_dirty())
+            .fold(0u64, |sum, d| {
+                sum.wrapping_add(d.version).wrapping_add(d.serial)
+            });
+        if edits == 0 {
+            self.auto_save = (0, None);
+            return;
+        }
+        if edits != self.auto_save.0 {
+            self.auto_save = (edits, Some(self.now + DELAY));
+        }
+        let Some(at) = self.auto_save.1 else {
+            return; // already tried these edits (a failed save waits for the next edit)
+        };
+        let unfocused = ctx.input(|i| i.viewport().focused == Some(false));
+        if self.now < at && !unfocused {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(at - self.now));
+            return;
+        }
+        self.auto_save.1 = None;
+        let mut dirty = Vec::new();
+        let mut conflict = None;
+        for d in self
+            .editor
+            .docs()
+            .filter(|d| d.is_dirty() && d.read_only.is_none())
+        {
+            if d.changed_on_disk() {
+                conflict = Some(d.name.clone());
+            } else {
+                dirty.push(d.serial);
+            }
+        }
+        self.save_serials(&dirty);
+        // Never overwrite another program's changes silently: Ctrl+S is the explicit choice.
+        if let Some(name) = conflict {
+            self.notify(
+                tf!(
+                    "{name} a changé sur le disque : pas d'enregistrement automatique. Ctrl+S pour l'écraser.",
+                    "{name} changed on disk: not auto-saved. Ctrl+S to overwrite it."
+                ),
+                true,
+            );
         }
     }
 
@@ -700,17 +861,32 @@ impl App {
                 Action::OpenFolder => self.open_folder_dialog(ctx),
                 Action::Dock(side) => self.dock(side),
                 Action::Hide => self.sidebar.visible = false,
-                Action::NewFile(dir) => {
-                    self.prompt = Some(Prompt::NewFile {
-                        dir,
-                        name: String::new(),
-                    })
-                }
-                Action::NewFolder(dir) => {
-                    self.prompt = Some(Prompt::NewFolder {
-                        dir,
-                        name: String::new(),
-                    })
+                Action::NewFile(dir) => self.start_create(&dir, false),
+                Action::NewFolder(dir) => self.start_create(&dir, true),
+                Action::Create {
+                    dir,
+                    name,
+                    folder,
+                    retry,
+                } => {
+                    let prompt = if folder {
+                        Prompt::NewFolder { dir, name }
+                    } else {
+                        Prompt::NewFile { dir, name }
+                    };
+                    let result = self.apply_prompt(&prompt);
+                    match (result, &mut self.sidebar.creating) {
+                        (Ok(()), _) | (Err(_), None) => self.sidebar.creating = None,
+                        (Err(err), Some(new)) => {
+                            // Enter: keep the name to fix it; a click elsewhere: drop it.
+                            if retry {
+                                new.focus = true;
+                            } else {
+                                self.sidebar.creating = None;
+                            }
+                            self.notify(err, true);
+                        }
+                    }
                 }
                 Action::Rename(path) => {
                     let name = file_name(&path);
@@ -811,12 +987,18 @@ impl App {
             }
             Command::ToggleTerminal => self.toggle_terminal(ctx),
             Command::NewTerminal => self.open_terminal(None, ctx),
-            Command::OpenSettings => self.editor.open_page(Page::Settings),
+            Command::OpenSettings => {
+                self.editor.open_page(Page::Settings);
+                self.focus_page_search = true;
+            }
             Command::OpenShortcuts => {
                 self.editor.open_page(Page::Settings);
                 self.settings_page.focus(settings::Key::Keybindings, now);
             }
-            Command::OpenExtensions => self.editor.open_page(Page::Extensions),
+            Command::OpenExtensions => {
+                self.editor.open_page(Page::Extensions);
+                self.focus_page_search = true;
+            }
             Command::ImportExtension => self.import_extension_dialog(ctx),
             Command::FormatDocument => {
                 if let Some(serial) = self.editor.active_doc().map(|d| d.serial) {
@@ -838,6 +1020,30 @@ impl App {
                 }
             }
             Command::ToggleWordWrap => self.settings.word_wrap = !self.settings.word_wrap,
+            Command::TogglePreview | Command::PreviewToSide => {
+                use crate::markdown::View;
+                let side = command == Command::PreviewToSide;
+                match self.editor.active_doc_mut() {
+                    Some(doc) if doc.language == Some("markdown") => {
+                        doc.preview = match (doc.preview, side) {
+                            (View::Side, true) | (View::Preview, false) => View::Source,
+                            (_, true) => View::Side,
+                            (_, false) => View::Preview,
+                        };
+                        if doc.preview != View::Preview {
+                            self.focus_active();
+                        }
+                    }
+                    Some(_) => self.notify(
+                        tr(
+                            "L'aperçu est réservé aux fichiers Markdown.",
+                            "The preview is for Markdown files only.",
+                        ),
+                        false,
+                    ),
+                    None => {}
+                }
+            }
             Command::ToggleTheme => self.set_dark(ctx, !self.dark),
             Command::ToggleAnimations => self.settings.animations = Some(!motion::enabled()),
             Command::ZoomIn => {
@@ -856,6 +1062,11 @@ impl App {
                 let doc = self.editor.active_doc();
                 if doc.is_some() {
                     self.find.show_mode(mode, doc);
+                } else if matches!(
+                    self.editor.active(),
+                    Some(Tab::Page(Page::Settings | Page::Extensions))
+                ) {
+                    self.focus_page_search = true;
                 }
             }
             Command::FindNext | Command::FindPrevious => {
@@ -892,12 +1103,7 @@ impl App {
                         .map_or(ws.root.clone(), |p| p.to_path_buf()),
                     None => ws.root.clone(),
                 };
-                let name = String::new();
-                self.prompt = Some(if command == Command::NewFile {
-                    Prompt::NewFile { dir, name }
-                } else {
-                    Prompt::NewFolder { dir, name }
-                });
+                self.start_create(&dir, command == Command::NewFolder);
             }
             Command::Rename => {
                 let path = self
@@ -992,6 +1198,7 @@ impl App {
         };
         let has_doc = self.editor.active_doc().is_some();
         let has_tab = !self.editor.tabs.is_empty();
+        let is_markdown = self.active_is_markdown();
 
         ui.menu_button(tr("Fichier", "File"), |ui| {
             item(ui, Command::NewFile, self.workspace.is_some(), &mut chosen);
@@ -1090,6 +1297,9 @@ impl App {
             {
                 chosen = Some(Command::ToggleTerminal);
             }
+            ui.separator();
+            item(ui, Command::TogglePreview, is_markdown, &mut chosen);
+            item(ui, Command::PreviewToSide, is_markdown, &mut chosen);
             ui.separator();
             let mut dark = self.dark;
             if ui
@@ -1250,7 +1460,46 @@ impl App {
 
         let bar = Rect::from_min_size(full.min, vec2(full.width(), TAB_BAR));
         ui.painter().rect_filled(bar, CornerRadius::ZERO, c.panel);
-        let tabs_rect = Rect::from_min_max(pos2(bar.left() + 6.0, bar.top() + 6.0), bar.max);
+        let mut tabs_rect = Rect::from_min_max(pos2(bar.left() + 6.0, bar.top() + 6.0), bar.max);
+        let mut preview_action = None;
+        if self.active_is_markdown() {
+            tabs_rect.max.x -= 72.0;
+            let view = self
+                .editor
+                .active_doc()
+                .map(|d| d.preview)
+                .unwrap_or_default();
+            let buttons = Rect::from_min_max(pos2(tabs_rect.right(), bar.top()), bar.max);
+            ui.scope_builder(
+                UiBuilder::new()
+                    .max_rect(buttons.shrink2(vec2(6.0, 0.0)))
+                    .layout(Layout::right_to_left(Align::Center)),
+                |ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    let side_tip = match view {
+                        crate::markdown::View::Side => {
+                            tr("Fermer l'aperçu à côté", "Close the side preview")
+                        }
+                        _ => tr("Afficher l'aperçu à côté", "Open preview to the side"),
+                    };
+                    let side_tip =
+                        format!("{side_tip} ({})", self.keymap.label(Command::PreviewToSide));
+                    if theme::icon_button(ui, Icon::Columns2, &side_tip).clicked() {
+                        preview_action = Some(Command::PreviewToSide);
+                    }
+                    let (glyph, tip) = match view {
+                        crate::markdown::View::Preview => {
+                            (Icon::Code, tr("Afficher la source", "Show the source"))
+                        }
+                        _ => (Icon::Eye, tr("Afficher l'aperçu", "Show the preview")),
+                    };
+                    let tip = format!("{tip} ({})", self.keymap.label(Command::TogglePreview));
+                    if theme::icon_button(ui, glyph, &tip).clicked() {
+                        preview_action = Some(Command::TogglePreview);
+                    }
+                },
+            );
+        }
         let action = ui
             .scope_builder(UiBuilder::new().max_rect(tabs_rect), |ui| {
                 tabs::show(&self.editor, ui)
@@ -1263,6 +1512,9 @@ impl App {
             }
             Some(TabAction::Close(i)) => self.request(Pending::CloseTab(i), &ctx),
             None => {}
+        }
+        if let Some(command) = preview_action {
+            self.run(command, &ctx);
         }
 
         let area = Rect::from_min_max(pos2(full.left(), bar.bottom()), full.max);
@@ -1292,6 +1544,7 @@ impl App {
                 let extensions = &self.extensions;
                 let find = &mut self.find;
                 let mut refocus = None;
+                let mut link = None;
                 if let Some(doc) = self.editor.active_doc_mut() {
                     let id = editor_id(&doc.path);
                     let mut area = area;
@@ -1314,12 +1567,49 @@ impl App {
                         suggest_now,
                         matches: find.matches(doc),
                     };
-                    ui.scope_builder(UiBuilder::new().max_rect(area), |ui| {
-                        view::show(doc, ui, id, &options)
-                    });
+                    use crate::markdown::View;
+                    let markdown = doc.language == Some("markdown") && !doc.hidden;
+                    let view = if markdown { doc.preview } else { View::Source };
+                    let (source, preview) = match view {
+                        View::Source => (Some(area), None),
+                        View::Preview => (None, Some(area)),
+                        View::Side => {
+                            let x = area.center().x;
+                            let (l, r) = (area.with_max_x(x), area.with_min_x(x));
+                            (Some(l), Some(r))
+                        }
+                    };
+                    if let Some(rect) = source {
+                        ui.scope_builder(UiBuilder::new().max_rect(rect), |ui| {
+                            view::show(doc, ui, id, &options)
+                        });
+                    }
+                    if let Some(rect) = preview {
+                        let preview_id = id.with("preview");
+                        let blocks = crate::markdown::cached(
+                            ui,
+                            preview_id,
+                            (doc.serial, doc.version),
+                            || doc.rope.to_string(),
+                        );
+                        let clicked = ui
+                            .scope_builder(UiBuilder::new().max_rect(rect), |ui| {
+                                let follow = (view == View::Side).then_some(doc.top_line);
+                                crate::markdown::show(ui, preview_id, &blocks, follow)
+                            })
+                            .inner;
+                        if view == View::Side {
+                            let stroke = egui::Stroke::new(1.0, c.hairline);
+                            ui.painter().vline(rect.left(), rect.y_range(), stroke);
+                        }
+                        link = clicked.map(|url| (url, doc.path.clone()));
+                    }
                 }
                 if refocus.is_some() {
                     self.focus_next = refocus;
+                }
+                if let Some((url, from)) = link {
+                    self.follow_link(&ctx, &url, &from);
                 }
             }
         }
@@ -1580,14 +1870,19 @@ impl eframe::App for App {
         self.apply_settings(&ctx);
         self.handle_close(&ctx);
         self.dropped_files(&ctx);
-        if let Some(ws) = &mut self.workspace {
-            ws.poll(&ctx);
+        let disk_changed = self.workspace.as_mut().is_some_and(|ws| ws.poll(&ctx));
+        if disk_changed {
+            self.reload_changed();
         }
         self.terminals.poll(&ctx);
         self.poll_formats();
+        self.auto_save(&ctx);
         self.shortcuts(&ctx);
         self.update_title(&ctx);
-        if let Some(id) = self.focus_next.take() {
+        // egui ignores widgets under a modal until the frame after it closes: wait for it.
+        if ctx.memory(|m| m.top_modal_layer().is_none())
+            && let Some(id) = self.focus_next.take()
+        {
             ctx.memory_mut(|m| m.request_focus(id));
         }
 
@@ -1658,5 +1953,31 @@ impl eframe::App for App {
         self.show_toast(&ctx);
         self.pending_modal(&ctx);
         self.prompt_modal(&ctx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::valid_name;
+
+    #[test]
+    fn prompt_names() {
+        assert!(valid_name("main.rs", false));
+        assert!(!valid_name("src/main.rs", false));
+        assert!(valid_name("src/main.rs", true));
+        for bad in [
+            "",
+            " ",
+            ".",
+            "..",
+            "/etc/x",
+            "../x",
+            "a//b",
+            "a/",
+            "a/../b",
+            "C:\\x\\..\\y",
+        ] {
+            assert!(!valid_name(bad, true), "{bad:?}");
+        }
     }
 }

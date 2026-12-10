@@ -11,6 +11,7 @@ It does the essentials: a folder tree, an editor with syntax colouring, find and
 | Windows 10 and 11 | [`codix-windows-setup.exe`](https://github.com/org-helix/codix/releases/latest/download/codix-windows-setup.exe) | Run it: codix installs for the current user, no administrator rights. |
 | macOS 11 or later (Apple Silicon and Intel) | [`codix-macos.dmg`](https://github.com/org-helix/codix/releases/latest/download/codix-macos.dmg) | Open it and drag codix to Applications. |
 | Linux (x86-64) | [`codix-linux.AppImage`](https://github.com/org-helix/codix/releases/latest/download/codix-linux.AppImage) | `chmod +x codix-linux.AppImage`, then run it. |
+| Debian, Ubuntu and derivatives (x86-64) | [`codix-linux.deb`](https://github.com/org-helix/codix/releases/latest/download/codix-linux.deb) | `sudo apt install ./codix-linux.deb` |
 
 codix is not code-signed yet: the first time, Windows SmartScreen asks to confirm (**More info → Run anyway**) and macOS asks you to allow it in **System Settings → Privacy & Security → Open Anyway**. All releases: [github.com/org-helix/codix/releases](https://github.com/org-helix/codix/releases).
 
@@ -119,7 +120,7 @@ Zip the folder and rename it `.codixext` to share it. Language ids are those of 
 ## Releasing
 
 1. Raise `version` in `Cargo.toml` and write `docs/releases/vX.Y.Z.md`.
-2. Push a `vX.Y.Z` tag. `.github/workflows/release.yml` tests, then builds one file per system and publishes the release with those notes: `codix-windows-setup.exe` (Inno Setup, `packaging/windows/codix.iss`), `codix-macos.dmg` (universal app, `packaging/macos/build-dmg.sh`) and `codix-linux.AppImage` (built on Ubuntu 22.04, `packaging/linux/build-appimage.sh`). File names carry no version, so `releases/latest/download/<file>` always serves the newest.
+2. Push a `vX.Y.Z` tag. `.github/workflows/release.yml` tests, then builds one file per system and publishes the release with those notes: `codix-windows-setup.exe` (Inno Setup, `packaging/windows/codix.iss`), `codix-macos.dmg` (universal app, `packaging/macos/build-dmg.sh`), `codix-linux.AppImage` (built on Ubuntu 22.04, `packaging/linux/build-appimage.sh`) and `codix-linux.deb` (same binary, `packaging/linux/build-deb.sh`). File names carry no version, so `releases/latest/download/<file>` always serves the newest.
 
 Pull requests that touch the packaging, and manual runs, build the same files as workflow artifacts without publishing. `cargo run --manifest-path tools/make-icons/Cargo.toml` regenerates the icons (`codix.png`, `.ico`, `.icns`) and the installer images from `assets/icon/codix.svg`.
 

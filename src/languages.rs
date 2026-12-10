@@ -11,6 +11,11 @@ pub fn of_path(path: &Path) -> Option<&'static str> {
     if matches!(name.as_str(), "makefile" | "gnumakefile") {
         return Some("makefile");
     }
+    if (name.starts_with("compose.") || name.starts_with("docker-compose"))
+        && (name.ends_with(".yml") || name.ends_with(".yaml"))
+    {
+        return Some("compose");
+    }
     let ext = name.rsplit_once('.').map(|(_, e)| e)?;
     Some(match ext {
         "rs" => "rust",
@@ -66,6 +71,7 @@ pub fn display_name(id: &str) -> &str {
         "scss" => "SCSS",
         "json" => "JSON",
         "yaml" => "YAML",
+        "compose" => "Docker Compose",
         "toml" => "TOML",
         "xml" => "XML",
         "markdown" => "Markdown",
@@ -92,5 +98,20 @@ mod tests {
         assert_eq!(of_path(Path::new("Dockerfile")), Some("dockerfile"));
         assert_eq!(of_path(Path::new("notes.txt")), None);
         assert_eq!(of_path(Path::new(".bashrc")), None);
+    }
+
+    #[test]
+    fn compose_files_have_their_own_language() {
+        for name in [
+            "compose.yml",
+            "compose.yaml",
+            "docker-compose.yml",
+            "Docker-Compose.prod.yaml",
+        ] {
+            assert_eq!(of_path(Path::new(name)), Some("compose"), "{name}");
+        }
+        assert_eq!(of_path(Path::new(".github/workflows/ci.yml")), Some("yaml"));
+        assert_eq!(of_path(Path::new("composer.yml")), Some("yaml"));
+        assert_eq!(of_path(Path::new("Dockerfile")), Some("dockerfile"));
     }
 }

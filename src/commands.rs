@@ -38,6 +38,8 @@ pub enum Command {
     NewFolder,
     Rename,
     ToggleWordWrap,
+    TogglePreview,
+    PreviewToSide,
     ToggleTheme,
     ToggleAnimations,
     ZoomIn,
@@ -271,6 +273,29 @@ pub const ALL: &[Info] = &[
             "Toggle word wrap",
         ),
         &["Alt+Z"],
+        false,
+    ),
+    cmd(
+        K::TogglePreview,
+        "markdown.togglePreview",
+        C::View,
+        (
+            "Markdown : basculer entre source et aperçu",
+            "Markdown: toggle source and preview",
+        ),
+        &["Ctrl+Shift+V"],
+        false,
+    ),
+    cmd(
+        K::PreviewToSide,
+        "markdown.previewToSide",
+        C::View,
+        (
+            "Markdown : afficher l'aperçu à côté",
+            "Markdown: open preview to the side",
+        ),
+        // Ctrl+K V in VS Code; codix has no two-key shortcuts.
+        &["Ctrl+Alt+V"],
         false,
     ),
     cmd(

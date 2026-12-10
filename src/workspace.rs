@@ -187,13 +187,16 @@ impl Workspace {
     }
 
     /// Apply finished reads and changes on disk. Call once per frame.
-    pub fn poll(&mut self, ctx: &egui::Context) {
+    /// Returns true when something changed on disk (open files may need reloading).
+    pub fn poll(&mut self, ctx: &egui::Context) -> bool {
         while let Ok(listing) = self.results.try_recv() {
             self.pending.remove(&listing.rel);
             self.apply(listing);
         }
         let mut changed = false;
+        let mut touched = false;
         while let Ok(path) = self.changes.try_recv() {
+            touched = true;
             // A change may add or remove a file: "Go to file" lists them again, unless it
             // happened in a folder it skips (builds write to `target` all the time).
             let skipped = path.strip_prefix(&self.root).is_ok_and(|rel| {
@@ -231,6 +234,7 @@ impl Workspace {
                 ctx.request_repaint_after(SETTLE - waited);
             }
         }
+        touched
     }
 
     fn apply(&mut self, Listing { rel, result }: Listing) {
