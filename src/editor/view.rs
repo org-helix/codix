@@ -183,6 +183,8 @@ pub fn show(doc: &mut Document, ui: &mut Ui, id: Id, opt: &Options) {
                 let page = (viewport.height() / lh).floor().max(1.0) as isize;
                 let events = ui.input(|i| i.events.clone());
                 for event in &events {
+                    // An earlier event of this frame may have changed the lines.
+                    doc.rows.update(&doc.rope, doc.version, wrap_cols);
                     if suggest_key(doc, event) {
                         continue;
                     }
@@ -202,6 +204,8 @@ pub fn show(doc: &mut Document, ui: &mut Ui, id: Id, opt: &Options) {
                 }
             }
             update_suggestions(doc, opt, typed_word_char);
+            doc.rows.update(&doc.rope, doc.version, wrap_cols);
+            let total_rows = doc.rows.total(&doc.rope);
 
             // ── Paint ──────────────────────────────────────────────────────
             let painter = ui.painter_at(visible);
@@ -751,5 +755,62 @@ fn suggestions_popup(ui: &Ui, doc: &mut Document, id: Id, caret: Rect, visible: 
         let start = sug.start;
         doc.suggest = None;
         doc.complete(start, &item.insert);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Frames of the editor with `events` sent on the last one, keyboard focus on it.
+    fn run(doc: &mut Document, settings: &Settings, events: Vec<Event>) {
+        let ctx = egui::Context::default();
+        let id = Id::unique("test-editor");
+        ctx.memory_mut(|m| m.request_focus(id));
+        let opt = Options {
+            settings,
+            completions: Vec::new(),
+            suggest_now: false,
+            matches: &[],
+        };
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
+        for events in [Vec::new(), Vec::new(), events] {
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| show(doc, ui, id, &opt));
+            out.textures_delta.clear();
+        }
+    }
+
+    fn key(key: egui::Key) -> Event {
+        Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    #[test]
+    fn removing_a_line_then_moving_in_the_same_frame_does_not_crash() {
+        for word_wrap in [false, true] {
+            let settings = Settings {
+                word_wrap,
+                ..Settings::default()
+            };
+            let mut doc = Document::from_bytes("1\n2\n3\n4\n5\n6\n7\n8\n9\n".as_bytes());
+            let end = doc.rope.len_chars();
+            doc.move_to(end, false);
+            run(
+                &mut doc,
+                &settings,
+                vec![key(egui::Key::Backspace), key(egui::Key::ArrowDown)],
+            );
+            assert_eq!(doc.rope.len_lines(), 9);
+        }
     }
 }
