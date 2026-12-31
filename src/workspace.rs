@@ -12,6 +12,7 @@ use eframe::egui;
 use notify::Watcher;
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
+use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -25,7 +26,8 @@ const HIDDEN: [&str; 5] = [".git", ".svn", ".hg", ".DS_Store", "Thumbs.db"];
 const SETTLE: Duration = Duration::from_millis(200);
 
 pub struct Entry {
-    pub name: String,
+    // Two different file names can have the same label in the explorer.
+    pub name: OsString,
     pub is_dir: bool,
     pub icon: FileIcon,
     /// Generated folders (`target`, `node_modules`…): name drawn muted.
@@ -36,13 +38,14 @@ pub struct Entry {
 }
 
 impl Entry {
-    pub fn new(name: String, is_dir: bool) -> Self {
+    pub fn new(name: OsString, is_dir: bool) -> Self {
+        let label = name.to_string_lossy();
         let icon = if is_dir {
-            icons::for_folder(&name)
+            icons::for_folder(&label)
         } else {
-            icons::for_file(&name)
+            icons::for_file(&label)
         };
-        let dimmed = is_dir && icons::is_generated_folder(&name);
+        let dimmed = is_dir && icons::is_generated_folder(&label);
         Self {
             name,
             is_dir,
@@ -280,7 +283,7 @@ impl Workspace {
         let mut entries = self.entries.as_mut()?;
         let mut components = rel.components().peekable();
         while let Some(part) = components.next() {
-            let name = part.as_os_str().to_string_lossy();
+            let name = part.as_os_str();
             let entry = entries.iter_mut().find(|e| e.name == name)?;
             if components.peek().is_none() {
                 return Some(entry);
@@ -411,7 +414,7 @@ fn flatten(entries: &[Entry], rel: &Path, depth: u16, out: &mut Vec<Row>) {
         out.push(Row {
             depth,
             rel: path.clone(),
-            name: e.name.clone(),
+            name: e.name.to_string_lossy().into_owned(),
             is_dir: e.is_dir,
             expanded: e.expanded,
             icon: e.icon,
@@ -439,8 +442,11 @@ pub fn index_files(root: &Path) -> Vec<PathBuf> {
             continue;
         };
         for item in entries.flatten() {
-            let name = item.file_name().to_string_lossy().into_owned();
-            if HIDDEN.contains(&name.as_str()) || icons::is_generated_folder(&name) {
+            let name = item.file_name();
+            if name
+                .to_str()
+                .is_some_and(|n| HIDDEN.contains(&n) || icons::is_generated_folder(n))
+            {
                 continue;
             }
             let path = rel.join(&name);
@@ -463,8 +469,8 @@ pub fn list_dir(path: &Path) -> io::Result<Vec<Entry>> {
     let mut out = Vec::new();
     for item in fs::read_dir(path)? {
         let Ok(item) = item else { continue };
-        let name = item.file_name().to_string_lossy().into_owned();
-        if HIDDEN.contains(&name.as_str()) {
+        let name = item.file_name();
+        if name.to_str().is_some_and(|n| HIDDEN.contains(&n)) {
             continue;
         }
         let is_dir = match item.file_type() {
@@ -477,7 +483,8 @@ pub fn list_dir(path: &Path) -> io::Result<Vec<Entry>> {
     out.sort_by(|a, b| {
         b.is_dir
             .cmp(&a.is_dir)
-            .then_with(|| natural_cmp(&a.name, &b.name))
+            .then_with(|| natural_cmp(&a.name.to_string_lossy(), &b.name.to_string_lossy()))
+            .then_with(|| a.name.cmp(&b.name))
     });
     Ok(out)
 }
@@ -522,6 +529,37 @@ pub fn natural_cmp(a: &str, b: &str) -> Ordering {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
+    #[test]
+    fn explorer_and_index_keep_distinct_names_with_the_same_label() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        let root = std::env::temp_dir().join(format!("codix-bytes-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let raw = Path::new(OsStr::from_bytes(b"note-\xff"));
+        let literal = Path::new("note-\u{fffd}");
+        fs::write(root.join(raw), "raw").unwrap();
+        fs::write(root.join(literal), "literal").unwrap();
+
+        let mut rows = Vec::new();
+        flatten(&list_dir(&root).unwrap(), Path::new(""), 0, &mut rows);
+        assert_eq!(rows.len(), 2);
+        let expected = BTreeSet::from([raw.to_owned(), literal.to_owned()]);
+        let paths: BTreeSet<_> = rows.iter().map(|row| row.rel.clone()).collect();
+        assert_eq!(paths, expected);
+        assert_eq!(
+            index_files(&root).into_iter().collect::<BTreeSet<_>>(),
+            expected
+        );
+
+        let row = rows.iter().find(|row| row.rel == raw).unwrap();
+        fs::rename(root.join(&row.rel), root.join("renamed")).unwrap();
+        assert_eq!(fs::read_to_string(root.join("renamed")).unwrap(), "raw");
+        assert_eq!(fs::read_to_string(root.join(literal)).unwrap(), "literal");
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn natural_order() {
         let mut names = vec!["file10", "File2", "file1", "a", "B", "file02b"];
@@ -540,7 +578,7 @@ mod tests {
         let names: Vec<_> = list_dir(&dir)
             .unwrap()
             .into_iter()
-            .map(|e| (e.name, e.is_dir))
+            .map(|e| (e.name.into_string().unwrap(), e.is_dir))
             .collect();
         fs::remove_dir_all(&dir).unwrap();
         assert_eq!(
